@@ -126,6 +126,23 @@ try {
   assert.equal(queue[finalResult].roomId, queueRoom);
   assert.equal(queue[finalResult].threadId, queueReady.conversationId);
   await queuePage.waitForFunction(() => document.querySelector(".composer textarea")?.getAttribute("placeholder") === "A follow-up");
+  await queuePage.getByRole("button", { name: "Forget", exact: true }).click();
+  await queuePage.getByRole("alertdialog").getByRole("button", { name: "Forget", exact: true }).click();
+  await waitUntil(() => queueSockets.some((socket) => socket.received.some((frame) => frame.type === "ready" && frame.persistentAgentId === queueRoom && frame.conversationId !== queueReady.conversationId)), "new thread ready", 10000);
+  assert.notEqual(await queueBox.getAttribute("placeholder"), "A follow-up", "changing threads clears the real suggestion");
+  setSuggestionResponse(JSON.stringify(["New thread idea"]));
+  await queueBox.fill("A fresh thread question");
+  await queueBox.press("Enter");
+  const newThreadSocket = (await promptSocket(queueSockets, "A fresh thread question")).received;
+  const newThreadReady = newThreadSocket.find((frame) => frame.type === "ready" && frame.persistentAgentId === queueRoom);
+  assert.ok(newThreadReady && newThreadReady.conversationId !== queueReady.conversationId);
+  await waitUntil(() => newThreadSocket.some((frame) => frame.type === "suggestions" && frame.items?.[0] === "New thread idea"), "new thread suggestion", 10000);
+  await queuePage.waitForFunction(() => document.querySelector(".composer textarea")?.getAttribute("placeholder") === "New thread idea");
+  await createRoom("Other Room");
+  await queuePage.locator(".sidebar-home-btn").click();
+  await queuePage.locator(".persistent-agent-card").filter({ hasText: "Other Room" }).getByRole("button", { name: "Enter" }).click();
+  await queueBox.waitFor();
+  assert.notEqual(await queueBox.getAttribute("placeholder"), "New thread idea", "changing rooms clears the real suggestion");
   await queuePage.close();
  } finally { await browser.close(); }
 } catch (error) { reportDetachedFailure(error); } finally { await stopDetachedServer(); }
