@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
 import { SMOKE_AUTH_TOKEN } from "./smoke-server-process.js";
-import { baseUrl, createRoom, endFailingCase, FAILING_MARKER, gatewayRequests, MULTIPART_MARKER, reportDetachedFailure, setSuggestionResponse, startDetachedServer, waitUntil, stopDetachedServer } from "./persistent-room-detached-turn-setup.js";
+import { baseUrl, createRoom, endFailingCase, FAILING_MARKER, gatewayRequests, MULTIPART_MARKER, reportDetachedFailure, setHoldSuggestionResponse, setSuggestionResponse, SLOW_MARKER, startDetachedServer, waitUntil, stopDetachedServer } from "./persistent-room-detached-turn-setup.js";
 
 const suggestion = "What should we explore next?";
 try {
@@ -145,6 +145,50 @@ try {
   const context = JSON.stringify(gatewayRequests.slice(retryRequests).find((request) => request.suggestion)?.request?.messages);
   assert.ok(context.includes("Before the tool.") && context.includes("After the tool.") && !context.includes("synthetic-tool-output"), "the successful retry contains both assistant parts without the tool result");
   await retryPage.waitForFunction(() => document.querySelector(".composer textarea")?.getAttribute("placeholder") === "Continue the story");
+
+  const staleRoom = await createRoom("Stale Room");
+  await retryPage.locator(".sidebar-home-btn").click();
+  await retryPage.locator(".persistent-agent-card").filter({ hasText: "Stale Room" }).getByRole("button", { name: "Enter" }).click();
+  await waitUntil(() => retrySockets.some((socket) => socket.received.some((frame) => frame.type === "ready" && frame.persistentAgentId === staleRoom)), "stale room ready", 10000);
+  setSuggestionResponse(JSON.stringify(["Old idea"]));
+  setHoldSuggestionResponse(true);
+  const beforeOld = gatewayRequests.length;
+  await retryBox.fill("An old question");
+  await retryBox.press("Enter");
+  await waitUntil(() => retrySockets.some((socket) => socket.sent.some((frame) => frame.type === "prompt" && frame.text === "An old question")), "old prompt socket", 10000);
+  const staleSocket = retrySockets.find((socket) => socket.sent.some((frame) => frame.type === "prompt" && frame.text === "An old question"))!.received;
+  const staleReady = staleSocket.find((frame) => frame.type === "ready" && frame.persistentAgentId === staleRoom);
+  assert.ok(staleReady);
+  await waitUntil(() => staleSocket.some((frame) => frame.type === "answer_lifecycle" && frame.phase === "complete") && gatewayRequests.slice(beforeOld).some((request) => request.suggestion && !request.finished), "old completion and held result", 10000);
+  const oldComplete = staleSocket.findIndex((frame) => frame.type === "answer_lifecycle" && frame.phase === "complete");
+  const oldId = staleSocket[oldComplete].answerId;
+  const held = gatewayRequests.slice(beforeOld).find((request) => request.suggestion && !request.finished)!;
+  setHoldSuggestionResponse(false);
+  setSuggestionResponse(JSON.stringify(["New idea"]));
+  await retryBox.fill(`A newer question ${SLOW_MARKER}`);
+  await retryBox.press("Enter");
+  await waitUntil(() => staleSocket.slice(oldComplete + 1).some((frame) => frame.type === "answer_lifecycle" && frame.phase === "invalidate") && staleSocket.slice(oldComplete + 1).some((frame) => frame.type === "event" && frame.event?.type === "agent_start") && gatewayRequests.slice(beforeOld).some((request) => request.slow && !request.suggestion), "new prompt and answer start", 10000);
+  const newRequest = gatewayRequests.slice(beforeOld).find((request) => request.slow && !request.suggestion)!;
+  newRequest.release();
+  await waitUntil(() => staleSocket.slice(oldComplete + 1).some((frame) => frame.type === "suggestions" && frame.items?.[0] === "New idea"), "new result", 10000);
+  const newComplete = staleSocket.findIndex((frame, index) => index > oldComplete && frame.type === "answer_lifecycle" && frame.phase === "complete");
+  const newResult = staleSocket.findIndex((frame, index) => index > newComplete && frame.type === "suggestions" && frame.items?.[0] === "New idea");
+  assert.ok(newComplete > oldComplete && newResult > newComplete);
+  assert.notEqual(staleSocket[newComplete].answerId, oldId);
+  assert.equal(staleSocket[newResult].answerId, staleSocket[newComplete].answerId);
+  assert.equal(staleSocket[newResult].roomId, staleRoom);
+  assert.equal(staleSocket[newResult].threadId, staleReady.conversationId);
+  await waitUntil(() => held.aborted, "old model request cancelled", 10000);
+  held.release();
+  assert.ok(!staleSocket.slice(oldComplete + 1).some((frame) => frame.type === "suggestions" && frame.answerId === oldId), "the held old result is not delivered after the newer answer");
+  await retryPage.waitForFunction(() => document.querySelector(".composer textarea")?.getAttribute("placeholder") === "New idea");
+  const socketsBeforeReload = retrySockets.length;
+  await retryPage.reload();
+  await waitUntil(() => retrySockets.slice(socketsBeforeReload).some((socket) => socket.received.some((frame) => frame.type === "ready" && frame.persistentAgentId === staleRoom)), "reconnected room", 10000);
+  const reconnected = retrySockets.slice(socketsBeforeReload).find((socket) => socket.received.some((frame) => frame.type === "ready" && frame.persistentAgentId === staleRoom))!.received;
+  await retryBox.waitFor();
+  assert.notEqual(await retryBox.getAttribute("placeholder"), "New idea", "reload clears the real suggestion");
+  assert.ok(!reconnected.some((frame) => frame.type === "answer_lifecycle" || frame.type === "suggestions"), "reconnect replays neither lifecycle nor suggestion");
   await retryPage.close();
  } finally { await browser.close(); }
 } catch (error) { reportDetachedFailure(error); } finally { await stopDetachedServer(); }
