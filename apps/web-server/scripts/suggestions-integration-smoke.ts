@@ -56,5 +56,53 @@ try {
   assert.equal(sent.filter((frame) => frame.type === "prompt").length, promptsBeforeAcceptance, "acceptance does not send another prompt");
   assert.equal(gatewayRequests.length, requestsBeforeAcceptance, "acceptance does not start another model call");
   assert.equal(await box.inputValue(), suggestion);
+
+  // A separate real answer exercises the complete three-item consumption cycle.
+  const cycleRoom = await createRoom("Cycle Room");
+  setSuggestionResponse(JSON.stringify(["Alpha", "Beta", "Gamma"]));
+  await page.locator(".sidebar-home-btn").click();
+  await page.locator(".persistent-agent-card").filter({ hasText: "Cycle Room" }).getByRole("button", { name: "Enter" }).click();
+  await waitUntil(() => frames.some((frame) => frame.type === "ready" && frame.persistentAgentId === cycleRoom), "cycle room ready", 10000);
+  const ordinaryPlaceholder = await box.getAttribute("placeholder");
+  const cycleStart = frames.length;
+  await box.fill("Give me three ideas");
+  await box.press("Enter");
+  await waitUntil(() => frames.slice(cycleStart).some((frame) => frame.type === "suggestions" && frame.roomId === cycleRoom), "cycle suggestions", 10000);
+  const cycleFrames = frames.slice(cycleStart);
+  const cycleComplete = cycleFrames.findIndex((frame) => frame.type === "answer_lifecycle" && frame.phase === "complete");
+  const cycleResult = cycleFrames.findIndex((frame) => frame.type === "suggestions");
+  assert.ok(cycleComplete >= 0 && cycleResult > cycleComplete);
+  assert.equal(cycleFrames[cycleResult].answerId, cycleFrames[cycleComplete].answerId);
+  const cycleReady = frames.find((frame) => frame.type === "ready" && frame.persistentAgentId === cycleRoom);
+  assert.equal(cycleFrames[cycleResult].threadId, cycleReady.conversationId);
+  assert.deepEqual(cycleFrames[cycleResult].items, ["Alpha", "Beta", "Gamma"]);
+  await page.waitForFunction(() => document.querySelector(".composer textarea")?.getAttribute("placeholder") === "Alpha");
+  await box.focus();
+  await box.press("Tab");
+  assert.equal(await box.getAttribute("placeholder"), "Beta");
+  await box.fill("A draft");
+  await box.fill("");
+  assert.equal(await box.getAttribute("placeholder"), "Beta", "typing and clearing retains the unconsumed selection");
+  await box.press("ArrowRight");
+  assert.equal(await box.inputValue(), "Beta");
+  await box.fill("");
+  assert.equal(await box.getAttribute("placeholder"), "Gamma");
+  await box.press("Tab");
+  assert.equal(await box.getAttribute("placeholder"), "Alpha", "cycling skips consumed Beta");
+  await box.press("Shift+Tab");
+  assert.equal(await box.getAttribute("placeholder"), "Gamma");
+  await box.press("ArrowRight");
+  assert.equal(await box.inputValue(), "Gamma");
+  await box.fill("");
+  assert.equal(await box.getAttribute("placeholder"), "Alpha");
+  await box.press("Tab");
+  assert.notEqual(await box.evaluate((node) => node === document.activeElement), true, "one item leaves Tab native");
+  await box.focus();
+  await box.press("ArrowRight");
+  assert.equal(await box.inputValue(), "Alpha");
+  await box.fill("");
+  assert.equal(await box.getAttribute("placeholder"), ordinaryPlaceholder, "consuming all items restores the ordinary placeholder");
+  await box.press("Tab");
+  assert.notEqual(await box.evaluate((node) => node === document.activeElement), true, "zero items leave Tab native");
  } finally { await browser.close(); }
 } catch (error) { reportDetachedFailure(error); } finally { await stopDetachedServer(); }
