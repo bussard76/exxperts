@@ -91,5 +91,41 @@ try {
    assert.ok(!gatewayRequests.slice(before).some((request) => request.suggestion), `${kind} starts no suggestion call`);
    await page.close();
   }
+
+  const queueRoom = await createRoom("Queue Room");
+  const queuePage = await browser.newPage();
+  const queueSockets = observe(queuePage);
+  await enter(queuePage, "Queue Room");
+  await waitUntil(() => queueSockets.some((socket) => socket.received.some((frame) => frame.type === "ready" && frame.persistentAgentId === queueRoom)), "queue ready", 10000);
+  const queueBox = queuePage.locator(".composer textarea").first();
+  await queueBox.fill("Earlier question");
+  await queueBox.press("Enter");
+  const queue = (await promptSocket(queueSockets, "Earlier question")).received;
+  const queueReady = queue.find((frame) => frame.type === "ready" && frame.persistentAgentId === queueRoom);
+  assert.ok(queueReady);
+  await waitUntil(() => queue.some((frame) => frame.type === "suggestions"), "earlier suggestion", 10000);
+  const previous = queue.findIndex((frame) => frame.type === "answer_lifecycle" && frame.phase === "complete");
+  const previousResult = queue.findIndex((frame) => frame.type === "suggestions");
+  const queueStart = gatewayRequests.length;
+  await queueBox.fill(`A slow question ${SLOW_MARKER}`);
+  await queueBox.press("Enter");
+  await waitUntil(() => queue.slice(previous + 1).some((frame) => frame.type === "event" && frame.event?.type === "message_update"), "queued answer starts", 10000);
+  await queueBox.fill("A queued question");
+  await queueBox.press("Enter");
+  await waitUntil(() => queue.some((frame) => frame.type === "steer_waiting"), "queued message accepted", 10000);
+  gatewayRequests.slice(queueStart).find((request) => request.slow && !request.suggestion)!.release();
+  await waitUntil(() => gatewayRequests.slice(queueStart).filter((request) => request.slow && !request.suggestion).length >= 2, "queued answer starts", 10000);
+  gatewayRequests.slice(queueStart).filter((request) => request.slow && !request.suggestion)[1]!.release();
+  await waitUntil(() => queue.slice(previousResult + 1).some((frame) => frame.type === "suggestions"), "queued result", 10000);
+  const finalCompletion = queue.findIndex((frame, index) => index > previous && frame.type === "answer_lifecycle" && frame.phase === "complete");
+  const finalResult = queue.findIndex((frame, index) => index > previousResult && frame.type === "suggestions");
+  assert.ok(finalCompletion > previous && finalResult > finalCompletion);
+  assert.ok(!queue.slice(previous + 1, finalCompletion).some((frame) => frame.type === "answer_lifecycle" && frame.phase === "complete"));
+  assert.notEqual(queue[finalCompletion].answerId, queue[previous].answerId);
+  assert.equal(queue[finalResult].answerId, queue[finalCompletion].answerId);
+  assert.equal(queue[finalResult].roomId, queueRoom);
+  assert.equal(queue[finalResult].threadId, queueReady.conversationId);
+  await queuePage.waitForFunction(() => document.querySelector(".composer textarea")?.getAttribute("placeholder") === "A follow-up");
+  await queuePage.close();
  } finally { await browser.close(); }
 } catch (error) { reportDetachedFailure(error); } finally { await stopDetachedServer(); }
