@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { chromium, type Page } from "playwright";
 import { SMOKE_AUTH_TOKEN } from "./smoke-server-process.js";
-import { baseUrl, createRoom, EMPTY_MARKER, gatewayRequests, reportDetachedFailure, setSuggestionResponse, SLOW_MARKER, startDetachedServer, stopDetachedServer, waitDetached, waitUntil, WsHarness } from "./persistent-room-detached-turn-setup.js";
+import { baseUrl, createRoom, EMPTY_MARKER, gatewayRequests, putThread, reportDetachedFailure, requestJson, setSuggestionResponse, SLOW_MARKER, startDetachedServer, stopDetachedServer, waitDetached, waitUntil, WsHarness } from "./persistent-room-detached-turn-setup.js";
 
 type Observation = { received: any[]; sent: any[] };
 function observe(page: Page): Observation[] {
@@ -26,6 +26,8 @@ async function promptSocket(sockets: Observation[], text: string): Promise<Obser
  return sockets.find((socket) => socket.sent.some((frame) => frame.type === "prompt" && frame.text === text))!;
 }
 try {
+ process.env.EXXPERTS_SCHEDULER_PREFLIGHT_LOOP_INTERVAL_MS = "1000";
+ process.env.EXXPERTS_SCHEDULER_EXECUTION_LOOP_INTERVAL_MS = "1000";
  await startDetachedServer(undefined, "suggest-model");
  setSuggestionResponse(JSON.stringify(["A follow-up"]));
  const browser = await chromium.launch();
@@ -144,5 +146,34 @@ try {
   await queueBox.waitFor();
   assert.notEqual(await queueBox.getAttribute("placeholder"), "New thread idea", "changing rooms clears the real suggestion");
   await queuePage.close();
+
+  const backgroundRoom = await createRoom("Background Room");
+  const backgroundModel = { provider: "openai-compatible", model: "room-model" };
+  const pinned = await requestJson(`/api/persistent-agents/${backgroundRoom}/models`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ conversation: backgroundModel, memory: backgroundModel }) });
+  assert.equal(pinned.status, 200);
+  await putThread(backgroundRoom, "background_observer", []);
+  const backgroundObserver = await WsHarness.connect(backgroundRoom, "background_observer");
+  await backgroundObserver.waitFor((frame) => frame.type === "ready", "background observer ready");
+  const backgroundRequests = gatewayRequests.length;
+  const job = await requestJson(`/api/persistent-agents/${backgroundRoom}/schedules`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Invented task", type: "once", schedule: "+1s", prompt: "Prepare a short fictional summary.", enabled: true }) });
+  assert.ok(job.status === 200 || job.status === 201);
+  await waitUntil(async () => {
+   const runs = (await requestJson(`/api/persistent-agents/${backgroundRoom}/background-runs`)).body?.runs ?? [];
+   return runs.some((run: any) => run.status === "deferred" && run.reason === "room_in_use");
+  }, "open room defers background work", 20000);
+  backgroundObserver.close();
+  let backgroundThread = "";
+  await waitUntil(async () => {
+   const runs = (await requestJson(`/api/persistent-agents/${backgroundRoom}/background-runs`)).body?.runs ?? [];
+   backgroundThread = String(runs.find((run: any) => /completed|succeeded/i.test(String(run.status)))?.target?.threadId ?? "");
+   return backgroundThread !== "";
+  }, "scheduled background answer completes", 90000);
+  assert.notEqual(backgroundThread, "background_observer");
+  assert.ok(gatewayRequests.slice(backgroundRequests).some((request) => !request.suggestion && request.finished), "the background answer reached the local model");
+  assert.ok(!gatewayRequests.slice(backgroundRequests).some((request) => request.suggestion), "the unled background answer made no suggestion call");
+  const afterBackground = await WsHarness.connect(backgroundRoom, "background_observer");
+  await afterBackground.waitFor((frame) => frame.type === "ready", "post-background observer ready");
+  assert.ok(!afterBackground.frames.some((frame) => frame.type === "answer_lifecycle" || frame.type === "suggestions"), "connecting after background completion replays neither frame");
+  afterBackground.close();
  } finally { await browser.close(); }
 } catch (error) { reportDetachedFailure(error); } finally { await stopDetachedServer(); }
