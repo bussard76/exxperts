@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
 import { SMOKE_AUTH_TOKEN } from "./smoke-server-process.js";
-import { baseUrl, createRoom, gatewayRequests, reportDetachedFailure, setSuggestionResponse, startDetachedServer, waitUntil, stopDetachedServer } from "./persistent-room-detached-turn-setup.js";
+import { baseUrl, createRoom, endFailingCase, FAILING_MARKER, gatewayRequests, MULTIPART_MARKER, reportDetachedFailure, setSuggestionResponse, startDetachedServer, waitUntil, stopDetachedServer } from "./persistent-room-detached-turn-setup.js";
 
 const suggestion = "What should we explore next?";
 try {
@@ -104,5 +104,47 @@ try {
   assert.equal(await box.getAttribute("placeholder"), ordinaryPlaceholder, "consuming all items restores the ordinary placeholder");
   await box.press("Tab");
   assert.notEqual(await box.evaluate((node) => node === document.activeElement), true, "zero items leave Tab native");
+
+  const retryRoom = await createRoom("Retry Multipart Room");
+  setSuggestionResponse(JSON.stringify(["Continue the story"]));
+  const retryPage = await browser.newPage();
+  const retrySockets: { received: any[]; sent: any[] }[] = [];
+  retryPage.on("websocket", (socket) => {
+   const observed: { received: any[]; sent: any[] } = { received: [], sent: [] };
+   retrySockets.push(observed);
+   socket.on("framereceived", ({ payload }) => { try { observed.received.push(JSON.parse(String(payload))); } catch {} });
+   socket.on("framesent", ({ payload }) => { try { observed.sent.push(JSON.parse(String(payload))); } catch {} });
+  });
+  await retryPage.goto(`${baseUrl}/auth/session?token=${SMOKE_AUTH_TOKEN}`);
+  await retryPage.waitForLoadState("networkidle");
+  const retryDismiss = retryPage.locator(".whats-new-close");
+  if (await retryDismiss.count()) await retryDismiss.click();
+  await retryPage.locator(".persistent-agent-card").filter({ hasText: "Retry Multipart Room" }).getByRole("button", { name: "Enter" }).click();
+  await waitUntil(() => retrySockets.some((socket) => socket.received.some((frame) => frame.type === "ready" && frame.persistentAgentId === retryRoom)), "retry room socket ready", 10000);
+  const retryTag = `${FAILING_MARKER}:integrated`;
+  const retryRequests = gatewayRequests.length;
+  const retryBox = retryPage.locator(".composer textarea").first();
+  await retryBox.fill(`Answer in parts ${MULTIPART_MARKER} ${retryTag}`);
+  await retryBox.press("Enter");
+  await waitUntil(() => retrySockets.some((socket) => socket.sent.some((frame) => frame.type === "prompt" && frame.text?.includes(retryTag))), "retry prompt socket", 10000);
+  const retrySocket = retrySockets.find((socket) => socket.sent.some((frame) => frame.type === "prompt" && frame.text?.includes(retryTag)))!.received;
+  const retryReady = retrySocket.find((frame) => frame.type === "ready" && frame.persistentAgentId === retryRoom);
+  assert.ok(retryReady, "the sending socket is bound to the retry room");
+  await waitUntil(() => retrySocket.some((frame) => frame.type === "event" && frame.event?.type === "auto_retry_start"), "retry starts", 30000);
+  assert.ok(!retrySocket.some((frame) => frame.type === "answer_lifecycle" && frame.phase === "complete"), "retry intermediate does not complete");
+  assert.ok(!gatewayRequests.slice(retryRequests).some((request) => request.suggestion), "retry intermediate does not generate suggestions");
+  endFailingCase(retryTag);
+  await waitUntil(() => retrySocket.some((frame) => frame.type === "suggestions"), "multipart retry result", 30000);
+  const retryComplete = retrySocket.findIndex((frame) => frame.type === "answer_lifecycle" && frame.phase === "complete");
+  const retryResult = retrySocket.findIndex((frame) => frame.type === "suggestions");
+  assert.ok(retryComplete >= 0 && retryResult > retryComplete);
+  assert.equal(retrySocket.filter((frame) => frame.type === "answer_lifecycle" && frame.phase === "complete").length, 1);
+  assert.equal(retrySocket[retryResult].roomId, retryRoom);
+  assert.equal(retrySocket[retryResult].threadId, retryReady.conversationId);
+  assert.equal(retrySocket[retryResult].answerId, retrySocket[retryComplete].answerId);
+  const context = JSON.stringify(gatewayRequests.slice(retryRequests).find((request) => request.suggestion)?.request?.messages);
+  assert.ok(context.includes("Before the tool.") && context.includes("After the tool.") && !context.includes("synthetic-tool-output"), "the successful retry contains both assistant parts without the tool result");
+  await retryPage.waitForFunction(() => document.querySelector(".composer textarea")?.getAttribute("placeholder") === "Continue the story");
+  await retryPage.close();
  } finally { await browser.close(); }
 } catch (error) { reportDetachedFailure(error); } finally { await stopDetachedServer(); }

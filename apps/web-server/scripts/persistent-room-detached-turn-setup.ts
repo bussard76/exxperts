@@ -202,6 +202,8 @@ function playAwayLimitCase(model: string, messages: any[], roles: string[], res:
 	while (lastUser >= 0 && !(roles[lastUser] === "user" && PLAYED_ONCE.test(textOf(messages[lastUser]?.content)))) lastUser--;
 	const found = lastUser >= 0 ? PLAYED_ONCE.exec(textOf(messages[lastUser].content)) : null;
 	if (!found) return false;
+	// Let the multipart script play after the controlled retry has been released.
+	if (found[1] === FAILING_MARKER && playedTags.has(found[0]) && !failingTags.has(found[0]) && textOf(messages[lastUser].content).includes(MULTIPART_MARKER)) return false;
 	const afterTool = roles.slice(lastUser + 1).includes("tool");
 	// The first call for a tag plays it; a call after its tool's result goes on with it; the message sent again answers at once.
 	const fresh = !playedTags.has(found[0]) || afterTool || (found[1] === FAILING_MARKER && failingTags.has(found[0]));
