@@ -371,6 +371,8 @@ export class WsHarness {
 		try { this.socket.close(); } catch {}
 	}
 
+	get isOpen(): boolean { return this.socket.readyState === WebSocketImpl.OPEN; }
+
 	async waitFor(predicate: (frame: Frame) => boolean, label: string, fromIndex = 0, timeoutMs = 25_000): Promise<number> {
 		const deadline = Date.now() + timeoutMs;
 		let index = fromIndex;

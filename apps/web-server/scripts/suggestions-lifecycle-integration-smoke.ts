@@ -70,6 +70,49 @@ try {
   await adopter.waitForFunction(() => document.querySelector(".composer textarea")?.getAttribute("placeholder") === "A follow-up");
   await adopter.close();
 
+  const ownershipRoom = await createRoom("Ownership Room");
+  const owner = await browser.newPage();
+  await owner.addInitScript({ content: `
+   const Original = window.WebSocket;
+   window.WebSocket = class extends Original {
+    constructor(url, protocols) { super(url, protocols); window.ownershipSocket = this; }
+   };
+  ` });
+  const ownerSockets = observe(owner);
+  await enter(owner, "Ownership Room");
+  await waitUntil(() => ownerSockets.some((socket) => socket.received.some((frame) => frame.type === "ready" && frame.persistentAgentId === ownershipRoom)), "ownership ready", 10000);
+  const ownershipPrompt = `Ownership story ${SLOW_MARKER}`;
+  const ownershipRequests = gatewayRequests.length;
+  await owner.locator(".composer textarea").first().fill(ownershipPrompt);
+  await owner.locator(".composer textarea").first().press("Enter");
+  const initialOwner = await promptSocket(ownerSockets, ownershipPrompt);
+  const ownershipReady = initialOwner.received.find((frame) => frame.type === "ready" && frame.persistentAgentId === ownershipRoom);
+  assert.ok(ownershipReady);
+  await waitUntil(() => initialOwner.received.some((frame) => frame.type === "event" && frame.event?.type === "message_update"), "ownership answer starts", 10000);
+  await owner.context().setOffline(true);
+  await owner.evaluate(() => (window as any).ownershipSocket.close());
+  await waitDetached(ownershipRoom, "owner goes offline");
+  const displaced = await WsHarness.connect(ownershipRoom, ownershipReady.conversationId);
+  await displaced.waitFor((frame) => frame.type === "turn_reattach", "temporary owner adopts");
+  await owner.context().setOffline(false);
+  await waitUntil(() => ownerSockets.some((socket) => socket !== initialOwner && socket.received.some((frame) => frame.type === "turn_reattach")), "browser readopts", 15000);
+  await displaced.waitFor((frame) => frame.type === "error" && frame.code === "room_displaced", "temporary owner displaced");
+  const displacedFrom = displaced.frames.length;
+  const readopted = ownerSockets.find((socket) => socket !== initialOwner && socket.received.some((frame) => frame.type === "turn_reattach"))!.received;
+  gatewayRequests.slice(ownershipRequests).find((request) => request.slow && !request.suggestion)!.release();
+  await waitUntil(() => readopted.some((frame) => frame.type === "suggestions"), "readopted result", 10000);
+  const ownerCompletion = readopted.findIndex((frame) => frame.type === "answer_lifecycle" && frame.phase === "complete");
+  const ownerResult = readopted.findIndex((frame) => frame.type === "suggestions");
+  assert.ok(ownerCompletion >= 0 && ownerResult > ownerCompletion);
+  assert.equal(readopted[ownerResult].roomId, ownershipRoom);
+  assert.equal(readopted[ownerResult].threadId, ownershipReady.conversationId);
+  assert.equal(readopted[ownerResult].answerId, readopted[ownerCompletion].answerId);
+  assert.ok(displaced.isOpen, "the other authorized socket remains connected");
+  assert.ok(!displaced.frames.slice(displacedFrom).some((frame) => frame.type === "answer_lifecycle" || frame.type === "suggestions"), "the displaced socket receives neither frame");
+  await owner.waitForFunction(() => document.querySelector(".composer textarea")?.getAttribute("placeholder") === "A follow-up");
+  displaced.close();
+  await owner.close();
+
   for (const kind of ["stopped", "failed"] as const) {
    const caseRoom = await createRoom(`${kind} Room`);
    const page = await browser.newPage();
