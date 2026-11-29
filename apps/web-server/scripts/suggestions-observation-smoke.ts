@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import diagnosticsChannel from "node:diagnostics_channel";
 import { spawn, type ChildProcess } from "node:child_process";
 import { chromium } from "playwright";
 import fs from "node:fs";
@@ -16,6 +17,19 @@ let interval: NodeJS.Timeout | undefined;
 let serverPort: number | undefined;
 let gatewayPort: number | undefined;
 let sentinelPort: number | undefined;
+const supervisorChildren: Array<{ process: ChildProcess; closed: Promise<void>; watchdog: boolean }> = [];
+let supervisorTrackingFailed = false;
+const trackSupervisorChild = (message: unknown) => {
+ try {
+  const child = (message as { process: ChildProcess }).process;
+  const entry = { process: child, closed: Promise.resolve(), watchdog: false };
+  entry.closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
+  supervisorChildren.push(entry);
+  child.once("spawn", () => { entry.watchdog = child.spawnargs.includes("exxperts-smoke-watchdog"); });
+  child.once("error", () => { supervisorTrackingFailed = true; });
+ } catch { supervisorTrackingFailed = true; }
+};
+diagnosticsChannel.subscribe("child_process", trackSupervisorChild);
 const browserGroups = new Map<number, boolean>();
 const ownedProcesses = new Map<number, { closed: boolean; watchdog: boolean }>();
 const childScript = fileURLToPath(new URL("./suggestions-observation-child.ts", import.meta.url));
@@ -99,6 +113,7 @@ try {
  gatewayPort = (gateway.address() as AddressInfo).port;
  fixture.setSuggestionResponse(JSON.stringify(["A follow-up"]));
  await run(fixture.tempHome, fixture.port, false, fixture);
+ assert.ok(supervisorChildren.some((entry) => entry.watchdog), "parent fixture watchdog was observed");
  await new Promise<void>((resolve, reject) => gateway!.close((error) => error ? reject(error) : resolve()));
  gateway = undefined;
  await rebind(gatewayPort); gatewayPort = undefined;
@@ -142,6 +157,18 @@ try {
    await new Promise((resolve) => setTimeout(resolve, 50));
   }
  });
+ await attempt(async () => {
+  for (const entry of supervisorChildren.filter((entry) => entry.watchdog)) { entry.process.ref(); entry.process.stdin?.end(); }
+  let timer: NodeJS.Timeout | undefined;
+  try {
+   await Promise.race([
+    Promise.all(supervisorChildren.map((entry) => entry.closed)),
+    new Promise<never>((_, reject) => { timer = setTimeout(() => reject(Error("supervisor children did not close")), 10000); }),
+   ]);
+   assert.ok(!supervisorTrackingFailed, "supervisor process tracking had no errors");
+  } finally { if (timer) clearTimeout(timer); }
+ });
+ diagnosticsChannel.unsubscribe("child_process", trackSupervisorChild);
  await attempt(async () => { if (sentinel?.listening) await close(sentinel); });
  await attempt(async () => { if (gateway?.listening) { gatewayPort = (gateway.address() as AddressInfo).port; gateway.closeAllConnections(); await new Promise<void>((resolve, reject) => gateway!.close((error) => error ? reject(error) : resolve())); } });
  await attempt(async () => { if (sentinelPort !== undefined) await rebind(sentinelPort); });
