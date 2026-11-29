@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import { observations } from "./suggestions-observation-recorder.js";
 import { chromium, type Page } from "playwright";
 import { SMOKE_AUTH_TOKEN } from "./smoke-server-process.js";
-import { baseUrl, createRoom, EMPTY_MARKER, gatewayRequests, putThread, reportDetachedFailure, requestJson, setSuggestionResponse, SLOW_MARKER, startDetachedServer, stopDetachedServer, waitDetached, waitUntil, WsHarness } from "./persistent-room-detached-turn-setup.js";
+import { baseUrl, createRoom, EMPTY_MARKER, gatewayRequests, putThread, reportDetachedFailure, requestJson, setSuggestionResponse, SLOW_MARKER, syncObservationGateway, startDetachedServer, stopDetachedServer, waitDetached, waitUntil, WsHarness } from "./persistent-room-detached-turn-setup.js";
 
 type Observation = { received: any[]; sent: any[] };
 function observe(page: Page): Observation[] {
@@ -14,6 +16,14 @@ function observe(page: Page): Observation[] {
  });
  return sockets;
 }
+function verifyDelivery(roomId: string, threadId: string, answerId: string) {
+ const matches = observations.filter((entry) => entry.roomId === roomId && entry.threadId === threadId && entry.answerId === answerId);
+ const expected = [["emission", "answer_lifecycle"], ["write", "answer_lifecycle"], ["emission", "suggestions"], ["write", "suggestions"]];
+ const selected = matches.filter((entry) => entry.kind === "emission" || entry.kind === "write");
+ assert.deepEqual(selected.map((entry) => [entry.kind, entry.type]), expected, "emission and real server socket write attempts precede browser receipt");
+ assert.equal(selected[0]!.phase, "complete");
+ assert.equal(selected[1]!.phase, "complete");
+}
 async function enter(page: Page, name: string) {
  await page.goto(`${baseUrl}/auth/session?token=${SMOKE_AUTH_TOKEN}`);
  await page.waitForLoadState("networkidle");
@@ -25,12 +35,37 @@ async function promptSocket(sockets: Observation[], text: string): Promise<Obser
  await waitUntil(() => sockets.some((socket) => socket.sent.some((frame) => frame.type === "prompt" && frame.text === text)), "prompt socket", 10000);
  return sockets.find((socket) => socket.sent.some((frame) => frame.type === "prompt" && frame.text === text))!;
 }
+const browserChildren: Array<{ pid: number; closed: Promise<void> }> = [];
+let browserTrackingFailed = false;
+async function launchBrowser() {
+ if (!process.env.T24_OBSERVATION_CHILD) return chromium.launch();
+ const descriptor = Object.getOwnPropertyDescriptor(childProcess, "spawn")!;
+ try {
+  Object.defineProperty(childProcess, "spawn", { ...descriptor, value: function(this: unknown, ...args: any[]) {
+   const spawned = Reflect.apply(descriptor.value, this, args) as childProcess.ChildProcess;
+   try {
+    if (!spawned.pid) throw Error("browser process has no pid");
+    const pid = spawned.pid as number;
+    const closed = new Promise<void>((resolve) => spawned.once("close", () => { process.send?.({ kind: "browserClosed", pid }); resolve(); }));
+    browserChildren.push({ pid, closed });
+    process.send?.({ kind: "browserStarted", pid });
+   } catch { browserTrackingFailed = true; }
+   return spawned;
+  }});
+  return await chromium.launch({ executablePath: process.env.T24_BROWSER_EXECUTABLE });
+ } finally {
+  Object.defineProperty(childProcess, "spawn", descriptor);
+  assert.deepEqual(Object.getOwnPropertyDescriptor(childProcess, "spawn"), descriptor);
+  assert.ok(!browserTrackingFailed && browserChildren.length > 0, "browser process supervision installed");
+ }
+}
 try {
  process.env.EXXPERTS_SCHEDULER_PREFLIGHT_LOOP_INTERVAL_MS = "1000";
  process.env.EXXPERTS_SCHEDULER_EXECUTION_LOOP_INTERVAL_MS = "1000";
- await startDetachedServer(undefined, "suggest-model");
+ if (!process.env.T24_OBSERVATION_CHILD) await startDetachedServer(undefined, "suggest-model");
  setSuggestionResponse(JSON.stringify(["A follow-up"]));
- const browser = await chromium.launch();
+ if (process.env.T24_OBSERVATION_CHILD) process.send?.({ kind: "suggestionResponse", value: JSON.stringify(["A follow-up"]) });
+ const browser = await launchBrowser();
  try {
   const room = await createRoom("Adoption Room");
   const original = await browser.newPage();
@@ -46,6 +81,11 @@ try {
   const ready = originalSocket.received.find((frame) => frame.type === "ready" && frame.persistentAgentId === room);
   assert.ok(ready);
   await waitUntil(() => originalSocket.received.some((frame) => frame.type === "event" && frame.event?.type === "message_update"), "original answer begins", 10000);
+  const originalTurns = observations.filter((entry) => entry.kind === "turn" && entry.roomId === room && entry.threadId === ready.conversationId);
+  if (process.env.T24_OBSERVATION_CHILD) {
+   assert.equal(originalTurns.length, 1, "exactly one original live turn is observed before departure");
+   assert.ok(originalTurns[0]!.turnId && originalTurns[0]!.answerId);
+  }
   await original.close();
   await waitDetached(room, "original departure");
   const other = await WsHarness.connect(room, ready.conversationId);
@@ -57,6 +97,7 @@ try {
   await enter(adopter, "Adoption Room");
   await waitUntil(() => adopterSockets.some((socket) => socket.received.some((frame) => frame.type === "turn_reattach")), "browser adopts", 10000);
   const liveSocket = adopterSockets.find((socket) => socket.received.some((frame) => frame.type === "turn_reattach"))!.received;
+  if (process.env.T24_OBSERVATION_CHILD) assert.equal(liveSocket.find((frame) => frame.type === "turn_reattach").turnId, originalTurns[0]!.turnId);
   const held = gatewayRequests.slice(requestStart).find((request) => request.slow && !request.suggestion)!;
   held.release();
   await waitUntil(() => liveSocket.some((frame) => frame.type === "suggestions"), "adopted suggestion", 10000);
@@ -67,6 +108,11 @@ try {
   assert.equal(liveSocket[result].threadId, ready.conversationId);
   assert.ok(liveSocket[completion].answerId);
   assert.equal(liveSocket[result].answerId, liveSocket[completion].answerId);
+  if (process.env.T24_OBSERVATION_CHILD) {
+   assert.equal(liveSocket[completion].answerId, originalTurns[0]!.answerId);
+   assert.equal(liveSocket[result].answerId, originalTurns[0]!.answerId);
+   verifyDelivery(room, ready.conversationId, originalTurns[0]!.answerId!);
+  }
   await adopter.waitForFunction(() => document.querySelector(".composer textarea")?.getAttribute("placeholder") === "A follow-up");
   await adopter.close();
 
@@ -151,15 +197,35 @@ try {
   await waitUntil(() => queue.some((frame) => frame.type === "suggestions"), "earlier suggestion", 10000);
   const previous = queue.findIndex((frame) => frame.type === "answer_lifecycle" && frame.phase === "complete");
   const previousResult = queue.findIndex((frame) => frame.type === "suggestions");
+  assert.ok(previous >= 0 && previousResult > previous);
+  assert.equal(queue[previousResult].roomId, queueRoom);
+  assert.equal(queue[previousResult].threadId, queueReady.conversationId);
+  assert.equal(queue[previousResult].answerId, queue[previous].answerId);
+  if (process.env.T24_OBSERVATION_CHILD) verifyDelivery(queueRoom, queueReady.conversationId, queue[previous].answerId);
   const queueStart = gatewayRequests.length;
+  const queueObservationStart = observations.length;
   await queueBox.fill(`A slow question ${SLOW_MARKER}`);
   await queueBox.press("Enter");
   await waitUntil(() => queue.slice(previous + 1).some((frame) => frame.type === "event" && frame.event?.type === "message_update"), "queued answer starts", 10000);
   await queueBox.fill("A queued question");
   await queueBox.press("Enter");
   await waitUntil(() => queue.some((frame) => frame.type === "steer_waiting"), "queued message accepted", 10000);
+  const queuedTurns = observations.slice(queueObservationStart).filter((entry) => entry.kind === "turn" && entry.roomId === queueRoom && entry.threadId === queueReady.conversationId);
+  if (process.env.T24_OBSERVATION_CHILD) {
+   assert.equal(queuedTurns.length, 1, "exactly one slow turn is observed");
+   assert.ok(queuedTurns[0]!.turnId && queuedTurns[0]!.answerId);
+  }
+  const acceptedSteerId = queue.find((frame) => frame.type === "steer_waiting").id;
+  assert.ok(acceptedSteerId);
   gatewayRequests.slice(queueStart).find((request) => request.slow && !request.suggestion)!.release();
   await waitUntil(() => gatewayRequests.slice(queueStart).filter((request) => request.slow && !request.suggestion).length >= 2, "queued answer starts", 10000);
+  const taken = observations.slice(queueObservationStart).filter((entry) => entry.kind === "steer-taken" && entry.roomId === queueRoom && entry.threadId === queueReady.conversationId && entry.turnId === queuedTurns[0]?.turnId);
+  if (process.env.T24_OBSERVATION_CHILD) {
+   assert.equal(taken.length, 1, "exactly one accepted steer is taken in the slow turn");
+   assert.equal(taken[0]!.steerId, acceptedSteerId);
+   assert.ok(taken[0]!.answerId);
+   assert.notEqual(taken[0]!.answerId, queuedTurns[0]!.answerId);
+  }
   gatewayRequests.slice(queueStart).filter((request) => request.slow && !request.suggestion)[1]!.release();
   await waitUntil(() => queue.slice(previousResult + 1).some((frame) => frame.type === "suggestions"), "queued result", 10000);
   const finalCompletion = queue.findIndex((frame, index) => index > previous && frame.type === "answer_lifecycle" && frame.phase === "complete");
@@ -168,6 +234,12 @@ try {
   assert.ok(!queue.slice(previous + 1, finalCompletion).some((frame) => frame.type === "answer_lifecycle" && frame.phase === "complete"));
   assert.notEqual(queue[finalCompletion].answerId, queue[previous].answerId);
   assert.equal(queue[finalResult].answerId, queue[finalCompletion].answerId);
+  if (process.env.T24_OBSERVATION_CHILD) {
+   assert.equal(queue[finalCompletion].answerId, taken[0]!.answerId);
+   assert.equal(queue[finalResult].answerId, taken[0]!.answerId);
+   assert.ok(!queue.slice(previousResult + 1, finalResult + 1).some((frame) => (frame.type === "suggestions" || (frame.type === "answer_lifecycle" && frame.phase === "complete")) && frame.answerId === queuedTurns[0]!.answerId), "suppressed answer never appears through final result");
+   assert.ok(!observations.slice(queueObservationStart).some((entry) => (entry.kind === "emission" || entry.kind === "write") && entry.roomId === queueRoom && entry.threadId === queueReady.conversationId && entry.answerId === queuedTurns[0]!.answerId && (entry.type === "suggestions" || entry.phase === "complete")), "suppressed answer has no emission or write through final result");
+  }
   assert.equal(queue[finalResult].roomId, queueRoom);
   assert.equal(queue[finalResult].threadId, queueReady.conversationId);
   await queuePage.waitForFunction(() => document.querySelector(".composer textarea")?.getAttribute("placeholder") === "A follow-up");
@@ -176,6 +248,7 @@ try {
   await waitUntil(() => queueSockets.some((socket) => socket.received.some((frame) => frame.type === "ready" && frame.persistentAgentId === queueRoom && frame.conversationId !== queueReady.conversationId)), "new thread ready", 10000);
   assert.notEqual(await queueBox.getAttribute("placeholder"), "A follow-up", "changing threads clears the real suggestion");
   setSuggestionResponse(JSON.stringify(["New thread idea"]));
+  if (process.env.T24_OBSERVATION_CHILD) process.send?.({ kind: "suggestionResponse", value: JSON.stringify(["New thread idea"]) });
   await queueBox.fill("A fresh thread question");
   await queueBox.press("Enter");
   const newThreadSocket = (await promptSocket(queueSockets, "A fresh thread question")).received;
@@ -197,26 +270,44 @@ try {
   await putThread(backgroundRoom, "background_observer", []);
   const backgroundObserver = await WsHarness.connect(backgroundRoom, "background_observer");
   await backgroundObserver.waitFor((frame) => frame.type === "ready", "background observer ready");
+  await waitUntil(() => gatewayRequests.every((request) => request.finished || request.aborted), "earlier fake requests settled", 10000);
   const backgroundRequests = gatewayRequests.length;
+  const backgroundObservationStart = observations.length;
   const job = await requestJson(`/api/persistent-agents/${backgroundRoom}/schedules`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Invented task", type: "once", schedule: "+1s", prompt: "Prepare a short fictional summary.", enabled: true }) });
   assert.ok(job.status === 200 || job.status === 201);
+  const jobId = job.body?.job?.id;
+  assert.ok(jobId);
   await waitUntil(async () => {
    const runs = (await requestJson(`/api/persistent-agents/${backgroundRoom}/background-runs`)).body?.runs ?? [];
    return runs.some((run: any) => run.status === "deferred" && run.reason === "room_in_use");
   }, "open room defers background work", 20000);
+  const deferredRuns = (await requestJson(`/api/persistent-agents/${backgroundRoom}/background-runs`)).body?.runs ?? [];
+  assert.ok(deferredRuns.some((run: any) => run.source?.scheduleId === jobId && run.status === "deferred" && run.reason === "room_in_use"), "the exact scheduled job was deferred");
   backgroundObserver.close();
   let backgroundThread = "";
+  let completedRun: any;
   await waitUntil(async () => {
    const runs = (await requestJson(`/api/persistent-agents/${backgroundRoom}/background-runs`)).body?.runs ?? [];
-   backgroundThread = String(runs.find((run: any) => /completed|succeeded/i.test(String(run.status)))?.target?.threadId ?? "");
+   completedRun = runs.find((run: any) => run.source?.scheduleId === jobId && /completed|succeeded/i.test(String(run.status)));
+   backgroundThread = String(completedRun?.target?.threadId ?? "");
    return backgroundThread !== "";
   }, "scheduled background answer completes", 90000);
   assert.notEqual(backgroundThread, "background_observer");
+  assert.ok(completedRun.runId && completedRun.roomId === backgroundRoom && completedRun.target?.roomId === backgroundRoom && completedRun.source.scheduleId === jobId);
+  if (process.env.T24_OBSERVATION_CHILD) await waitUntil(() => gatewayRequests.slice(backgroundRequests).some((request) => request.syntheticBackground && request.finished), "the exact scheduled fake request finished", 10000);
+  if (process.env.T24_OBSERVATION_CHILD) assert.ok(!observations.slice(backgroundObservationStart).some((entry) => (entry.kind === "emission" || entry.kind === "write") && entry.roomId === backgroundRoom && entry.threadId === backgroundThread), "unled scheduled run emits and writes no suggestion frames");
   assert.ok(gatewayRequests.slice(backgroundRequests).some((request) => !request.suggestion && request.finished), "the background answer reached the local model");
+  await syncObservationGateway();
   assert.ok(!gatewayRequests.slice(backgroundRequests).some((request) => request.suggestion), "the unled background answer made no suggestion call");
   const afterBackground = await WsHarness.connect(backgroundRoom, "background_observer");
   await afterBackground.waitFor((frame) => frame.type === "ready", "post-background observer ready");
   assert.ok(!afterBackground.frames.some((frame) => frame.type === "answer_lifecycle" || frame.type === "suggestions"), "connecting after background completion replays neither frame");
   afterBackground.close();
- } finally { await browser.close(); }
-} catch (error) { reportDetachedFailure(error); } finally { await stopDetachedServer(); }
+ } finally {
+  await browser.close();
+  if (process.env.T24_OBSERVATION_CHILD) await Promise.race([
+   Promise.all(browserChildren.map((entry) => entry.closed)),
+   new Promise<never>((_, reject) => { const timer = setTimeout(() => reject(Error("browser processes did not close")), 10000); timer.unref(); }),
+  ]);
+ }
+} catch (error) { reportDetachedFailure(error); } finally { if (!process.env.T24_OBSERVATION_CHILD) await stopDetachedServer(); }

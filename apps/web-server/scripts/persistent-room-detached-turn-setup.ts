@@ -12,11 +12,11 @@ import { waitEvery } from "./smoke-wait.js";
 // OpenAI-compatible SSE gateway, a server on the smoke's own home, and the
 // websocket harness. What the run proves is in persistent-room-detached-turn-smoke.ts.
 
-export const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), "exxperts-detached-turn-home-"));
+export const tempHome = process.env.T24_OBSERVATION_HOME ?? fs.mkdtempSync(path.join(os.tmpdir(), "exxperts-detached-turn-home-"));
 export const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 export const webServerDir = path.resolve(scriptDir, "..");
 export const repoRoot = path.resolve(webServerDir, "..", "..");
-export const port = await freePort();
+export const port = process.env.T24_OBSERVATION_PORT ? Number(process.env.T24_OBSERVATION_PORT) : await freePort();
 export const baseUrl = `http://127.0.0.1:${port}`;
 export const agentDir = path.join(tempHome, ".exxperts", "agent");
 export const productAppRoot = path.join(tempHome, ".exxperts", "app");
@@ -83,6 +83,7 @@ export function assert(condition: unknown, message: string): asserts condition {
 // ---------------------------------------------------------------------------
 export type GatewayRequest = {
 	model: string;
+	syntheticBackground?: boolean;
 	suggestion?: boolean;
 	request?: { messages: any[]; maxTokens: number; tools: unknown };
 	/** The away-limits case it played (`QUIET_STREAM_MARKER:a`), and when it came and was aborted (epoch ms). */
@@ -104,6 +105,18 @@ export type GatewayRequest = {
 	fail: () => void;
 };
 export const gatewayRequests: GatewayRequest[] = [];
+export async function syncObservationGateway(): Promise<void> {
+ if (!process.env.T24_OBSERVATION_CHILD) return;
+ await new Promise<void>((resolve, reject) => {
+  const timer = setTimeout(() => { process.off("message", onMessage); reject(Error("gateway observation sync timed out")); }, 5000);
+  const onMessage = (message: any) => {
+   if (message?.kind !== "gatewaySynced") return;
+   clearTimeout(timer); process.off("message", onMessage); resolve();
+  };
+  process.on("message", onMessage);
+  process.send!({ kind: "gatewaySync" });
+ });
+}
 export let suggestionResponse: string | undefined;
 export function setSuggestionResponse(value: string): void { suggestionResponse = value; }
 export let holdSuggestionResponse = false;
@@ -141,7 +154,7 @@ export const gateway = http.createServer((req, res) => {
 		const chunks = suggestion ? [suggestionResponse!] : empty ? [""] : multipart ? ["After the tool."] : hang ? HANG_ANSWER_CHUNKS : big ? BIG_ANSWER_CHUNKS : slow ? SLOW_ANSWER_CHUNKS : FAST_ANSWER_CHUNKS;
 		let allowed = suggestion && holdSuggestionResponse ? 0 : slow || hang || big ? 1 : chunks.length;
 		const record: GatewayRequest = {
-			model, roles, ...(suggestion ? { suggestion: true, request: { messages, maxTokens: parsed.max_completion_tokens ?? parsed.max_tokens, tools: parsed.tools } } : {}), startedAt: Date.now(), slow: slow || big, hang, aborted: false, finished: false, sent: 0,
+			model, roles, ...(process.env.T24_OBSERVATION_HOME && body.includes("Prepare a short fictional summary.") ? { syntheticBackground: true } : {}), ...(suggestion ? { suggestion: true, request: { messages, maxTokens: parsed.max_completion_tokens ?? parsed.max_tokens, tools: parsed.tools } } : {}), startedAt: Date.now(), slow: slow || big, hang, aborted: false, finished: false, sent: 0,
 			release: (count) => {
 				allowed = count === undefined ? chunks.length : Math.min(chunks.length, allowed + count);
 				writeNext();
@@ -436,7 +449,7 @@ export const serverOutput: string[] = [];
 export const expectedText = SLOW_ANSWER_CHUNKS.join("").trim();
 
 /** Starts the gateway and the server on the smoke's own home, with the away limits' test overrides. */
-export async function startDetachedServer(limits: AwayLimitOverrides = { silenceMs: DETACHED_SILENCE_OVERRIDE_MS, limitMs: DETACHED_LIMIT_OVERRIDE_MS }, maintenanceModel = "room-model", customProvider = false): Promise<void> {
+export async function startDetachedServer(limits: AwayLimitOverrides = { silenceMs: DETACHED_SILENCE_OVERRIDE_MS, limitMs: DETACHED_LIMIT_OVERRIDE_MS }, maintenanceModel = "room-model", customProvider = false, prepareOnly = false): Promise<void> {
 	await new Promise<void>((resolve) => gateway.listen(0, "127.0.0.1", resolve));
 	const gatewayPort = (gateway.address() as AddressInfo).port;
 
@@ -479,6 +492,7 @@ export async function startDetachedServer(limits: AwayLimitOverrides = { silence
 	fs.writeFileSync(path.join(productAppRoot, "persistent-agent-ai-profile.json"), JSON.stringify({ profileId: "openai-compatible" }, null, 2), { mode: 0o600 });
 	if (customProvider) fs.writeFileSync(path.join(productAppRoot, "custom-ai-profiles.json"), JSON.stringify({ version: 1, profiles: [{ id: "custom-synthetic-custom", providerId: "synthetic-custom", label: "Synthetic Custom", roomModels: ["custom-chat"], learnModel: "custom-suggest", reviewMemoryModel: "custom-suggest" }] }), { mode: 0o600 });
 
+	if (prepareOnly) return;
 	server = spawn("npx", ["tsx", "src/index.ts"], {
 		shell: process.platform === "win32",
 		...SMOKE_SERVER_SPAWN_TREE_OPTIONS,
@@ -499,9 +513,13 @@ export function reportDetachedFailure(error: unknown): void {
 	process.exitCode = 1;
 }
 
+export function closeDetachedSockets(): void {
+	for (const socket of openedSockets) socket.close();
+}
+
 /** Closes every socket the part opened, stops the server and the gateway, and removes the home after a pass. */
 export async function stopDetachedServer(): Promise<void> {
-	for (const socket of openedSockets) socket.close();
+	closeDetachedSockets();
 	await stopSmokeServer(server ?? undefined);
 	gateway.close();
 	if (process.exitCode == null || process.exitCode === 0) {
