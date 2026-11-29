@@ -12,7 +12,7 @@ These rules bind whichever agent coordinates work in this repo: the Front agent 
 
 ## Roles
 
-- **Front agent:** runs on the server in the pilot; talks to Sascha; tickets and specs; the outside-in stages; one question at a time with the recommended option first; status as one table; morning handover. Does not steer workers.
+- **Front agent:** runs on the server; talks to Sascha; tickets and specs; the outside-in stages; one question at a time with the recommended option first; status as one table; morning handover. Does not steer workers.
 - **Controller:** runs unattended on the server; starts and steers workers; Testers, Architects, waves, stall watch, escalation ladder, cleanup, journal, auditor, retros; writes `status.md` after every cycle. Never talks to Sascha directly; questions go into `status.md` under "Needs Sascha".
 - **Worker Developer:** implements exactly one task on its own branch and worktree. Never pushes to `main`.
 - **Worker Tester:** independent reviewer of one task round per `docs/review-protocol.md`. Never the Developer of that task; fresh context every round; read-only except its findings file.
@@ -21,17 +21,26 @@ These rules bind whichever agent coordinates work in this repo: the Front agent 
 
 ## Front agent and Controller on the server (decided by Sascha, 2026-11-10)
 
-Sascha chose a server pilot: “auf dem Server alles im Baum” with a Front agent above the Controller and workers below it ([decision and pilot source](https://github.com/bussard76/agentic-factory/pull/36)). The Front and Controller run in the same server Orca, in the tree Front → Controller → Integration and workers. The Controller still starts and steers factory workers; the Front speaks to Sascha and prepares work.
+The historical server pilot began with Sascha’s choice: “auf dem Server alles im Baum” with a Front agent above the Controller and workers below it ([decision and pilot source](https://github.com/bussard76/agentic-factory/pull/36)). The Front and Controller run in the same server Orca, in the tree Front → Controller → Integration and workers. The Controller still starts and steers factory workers; the Front speaks to Sascha and prepares work.
 
 Front and Controller send orders and answers both ways with native `orca orchestration send` to the recipient terminal. The Controller appends events to `front-events.log` for the Front to read; the log is append-only and never archived. `inbox.md` and `status.md` remain fallback and record if messaging is unavailable.
 
 For work available only on the Mac, the Front appends a task to `~/front-exxperts/mac-tasks.log` for a Mac worker, which returns its result to the server Front via native Orca messaging. Tasks wait while the Mac is off. Do not pair the server to the Mac; keep private work data off the build server.
 
-This is a manual pilot. Factory startup, status watch, doctor, automatic worktree creation or re-parenting, and a Mac task watcher do not yet implement this setup. An empty log does not prove delivery.
+The pilot ended (decided by Sascha, 2026-11-10); there is one server Front. Mac work is defined per case for a Mac worker using `MAC-TASK <date> <what>`; no Mac host is configured. The setup remains manual. Factory startup, status watch, doctor, automatic worktree creation or re-parenting, and a Mac task watcher do not yet implement this setup. An empty log does not prove delivery.
 
 ## Outside-in development (decided by Sascha, 2026-11-04)
 
-New features go from the outside in. Nothing is built until Sascha has signed off the UI (design drafts plus a clickable front-end fake with invented data), the interfaces (data in and out) and the logic (words plus a Mermaid diagram, agreed through `grilling`; `wayfinder` for multi-session efforts). Then `to-spec`, `to-tickets`, and the build. Design exports go into `design/<feature>/` so workers never need the design tool. Defects in already agreed behaviour go straight to the build.
+Normally new features go from the outside in. Except for the bounded ADR-0011 lane below, nothing is built until Sascha has signed off the UI (design drafts plus a clickable front-end fake with invented data), the interfaces (data in and out) and the logic (words plus a Mermaid diagram, agreed through `grilling`; `wayfinder` for multi-session efforts). Then `to-spec`, `to-tickets`, and the build. Design exports go into `design/<feature>/` so workers never need the design tool. Defects in already agreed behaviour go straight to the build.
+
+
+## Bounded Front design lane (ADR-0011, decided by Sascha, 2026-11-25)
+
+Only Sascha opens a lane for one named surface on a separate branch; Front records his dated opening, surface and branch. Front may replace the fake with the actual surface, but unresolved data, interfaces and logic still require agreement and ordinary level checks and approvals before affected implementation. Ambiguity returns through Front to Sascha. Front shapes only that surface with Sascha on a separate port in the permitted demo/test environment. Each round records changes, checks, unchecked items and reload or restart needs, with a running shortcut list. Tests for changed behavior may be deferred only during shaping; existing assertions are never changed, skipped or deleted to accommodate it. An invented fixture may gain a field. Report broken tests to Sascha and list them as shortcuts. No real data, accounts, production systems, paid model calls or outward effects are authorized.
+
+Only Sascha closes shaping by saying the surface is right. Front hands Controller a hardening ticket with the surface, branch and full SHA, dated opening and closure decisions, screenshots or signed-off design location, shortcut list and recorded decisions. An empty shortcut list explicitly says none were recorded; it does not claim tests ran. An open or ambiguous lane cannot enter integration.
+
+Controller prepares the hardening spec and architecture impact from that exact handoff. A fresh Architect reviews the spec before hardening, without retroactively certifying shaped code. Developer first adds deferred behavior tests and demonstrates that they detect intended regressions, then fixes failures and pays shortcuts needed for the specified flow; subsequent behavior changes use TDD. Visible behavior beyond sign-off returns through Front to Sascha. A fresh independent Tester reviews the full current-main-plus-branch diff and signed-off flows using `ponytail-review`; level 2/3 receives fresh Architect conformance. Passing reviews, required checks and the normal integration wave remain mandatory.
 
 ## Functionality first (decided by Sascha, 2026-11-04)
 
