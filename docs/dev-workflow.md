@@ -43,7 +43,7 @@ Worker tragen Namen nach Aufgabe und Rolle, zum Beispiel „T22-S5 · Worker Dev
 
 ## Von außen nach innen
 
-Neue Funktionen entstehen **von außen nach innen**. Normalerweise wird erst gebaut, wenn Oberfläche, Daten und Logik mit dem Menschen abgestimmt sind; ADR-0011 defines the bounded exception below.
+New features normally proceed outside in: implementation follows agreement on the surface, data and logic. ADR-0011 defines the bounded exception below.
 
 | Stufe | Was entsteht | Werkzeug | Freigabe |
 |---|---|---|---|
@@ -52,12 +52,11 @@ Neue Funktionen entstehen **von außen nach innen**. Normalerweise wird erst geb
 | **3. Logik** | der Ablauf in Worten und als **Ablaufdiagramm** (Mermaid) | `grilling` / `grill-with-docs` für einzelne Fragen; `prototype` (Logik-Zweig) für Verhalten, das auf Papier schwer zu beurteilen ist; `wayfinder` für größere Vorhaben über mehrere Sitzungen | So denkt und handelt das System |
 | **4. Bauen** | Spec aus Stufe 1–3, Tickets, dann Architekt, Developer, Tester, Wave | `to-spec`, `to-tickets`, Controller | Abnahme auf dem Preview gegen den Fake |
 
-- Die Stufen 1–3 erarbeitet der Front-Agent tagsüber mit dem Menschen. Der Controller baut nur, was alle drei Stufen durchlaufen hat, subject to the ADR-0011 lane below.
+- Front works through stages 1–3 with Sascha. Controller builds after all three stages, subject to the ADR-0011 lane below.
 - **Fehler an bereits abgestimmtem Verhalten** gehen weiter direkt als Ticket in den Bau.
 - **Design-Export ins Repo:** Das Design-Werkzeug läuft nur auf dem Rechner des Menschen. Bei der Freigabe von Stufe 1 exportiert der Front-Agent Ebenenbaum, Design-Variablen, generierten Code und Screenshots nach `design/<feature>/`. Worker lesen den Entwurf aus Git und brauchen keinen Zugang zum Design-Werkzeug.
 - **`wayfinder`** plant ein großes Vorhaben als Karte von Entscheidungstickets und löst sie Sitzung für Sitzung. Er plant nur, er baut nicht.
 - **Grund:** Die Live-Fehler, die zu dieser Regel führten, waren fast alle Missverständnisse über Daten und Logik. Sie wären in Stufe 2 oder 3 vor dem Bau aufgefallen.
-
 
 ## Bounded Front design lane (ADR-0011, decided by Sascha, 2026-11-25)
 
@@ -174,7 +173,7 @@ Der Controller setzt für jeden vollen Gate-Aufruf `GATE_SLOTS=1`, auch für Bro
 | Ort | Was |
 |---|---|
 | **Worker-Hosts** | null bis viele Server oder der eigene Rechner: Worker, Testläufe, Waves. Ein Remote-Server ist eine Option, kein Muss; mehrere sind möglich |
-| **Controller-Host** | einer der Worker-Hosts oder der Rechner des Menschen; also the one Front agent |
+| **Controller-Host** | server hosting the one Front agent and Controller |
 | **Rechner des Menschen** | der **Preview**: der aktuelle `main` mit der echten Umgebung, nur lesend, auf einer privaten Kopie der Daten, wo Daten im Spiel sind; Mac-Worker für Mac-only-Arbeit |
 | **Git-Host** | das Repository; alle Worker-Branches landen dort, nie direkt auf `main` |
 
@@ -203,7 +202,7 @@ Der Rhythmus ist eine Einstellung (`rhythm.mode`), keine Regel:
 - **Eigener Zeitplan:** Ruhezeiten legen fest, wann der Controller neue Arbeit starten darf.
 - **Status auf Nachfrage:** eine Tabelle mit Aufgabe, wer daran arbeitet (Rolle, Modell), Stand, nächster Schritt und ob der Mensch gebraucht wird. Darunter, was neu auf `main` ist, und offene Abnahmen.
 - **Fragen an den Menschen:** immer eine auf einmal, mit Optionen und Empfehlung.
-- **Schnittstelle Front-Agent ↔ Controller:** The historical server pilot ended (decided by Sascha, 2026-11-10); one server Front remains. In the manual setup laufen beide im selben Orca und senden Aufträge und Antworten in beide Richtungen mit `orca orchestration send`. Der Controller schreibt Ereignisse für den Front-Agent in `front-events.log`: nur anhängen, nie archivieren. `inbox.md` und `status.md` bleiben Rückfallweg und Dokumentation; `CONTROLLER.md` ist das Betriebshandbuch. Der Baum ist Front → Controller → Integration und Worker; der Controller steuert die Worker. Mac work is defined per case as `MAC-TASK <date> <what>`; no Mac host is configured. Mac-only-Arbeit trägt der Front-Agent in `~/front-exxperts/mac-tasks.log` für einen Mac-Worker ein, der das Ergebnis per Orca an den Server-Front-Agent zurücksendet. Ist der Mac aus, wartet die Aufgabe. Der Server wird nicht mit dem Mac gekoppelt; private Arbeitsdaten bleiben vom Build-Server fern. Automatischer Start, Baumaufbau und Mac-Task-Watcher sind noch nicht implementiert; ein leeres Log belegt keine Zustellung.
+- **Schnittstelle Front-Agent ↔ Controller:** The historical server pilot ended (decided by Sascha, 2026-11-10); one server Front remains. In the manual setup both run in the same Orca and send orders and answers both ways with `orca orchestration send`. Der Controller schreibt Ereignisse für den Front-Agent in `front-events.log`: nur anhängen, nie archivieren. `inbox.md` und `status.md` bleiben Rückfallweg und Dokumentation; `CONTROLLER.md` ist das Betriebshandbuch. Der Baum ist Front → Controller → Integration und Worker; der Controller steuert die Worker. Mac work is defined per case as `MAC-TASK <date> <what>`; no Mac host is configured. Mac-only-Arbeit trägt der Front-Agent in `~/front-exxperts/mac-tasks.log` für einen Mac-Worker ein, der das Ergebnis per Orca an den Server-Front-Agent zurücksendet. Ist der Mac aus, wartet die Aufgabe. Der Server wird nicht mit dem Mac gekoppelt; private Arbeitsdaten bleiben vom Build-Server fern. Automatischer Start, Baumaufbau und Mac-Task-Watcher sind noch nicht implementiert; ein leeres Log belegt keine Zustellung.
 - **Node-Vergleich und Eskalationen (entschieden von Sascha, 10.11.2026):** Für jede Serie zählt auf Node 20.6 und 22 ein Fehler als bestanden, wenn derselbe Smoke auf der gepinnten Upstream-Baseline `461e6485bf932f5cba85ac3dde8e0104e47d5dec` und der Serie denselben Fehler zeigt. Die jeweilige PR-Beschreibung nennt ihn als vorbestehendes Upstream-Verhalten. Ein nur in der Serie auftretender Fehler ist ein echter Defekt; fehlende, übersprungene, unvollständige oder nicht vergleichbare Evidenz bleibt offen. Alle anderen Gate-Regeln gelten weiter. Vor einer Eskalation prüft der Controller die Abbruchkriterien des Tickets und Saschas dokumentierte Entscheidungen; nur ungeklärte Fragen werden weitergegeben, mit den geprüften Entscheidungen und dem Grund, warum sie nicht passen. Jede `NEEDS-SASCHA`- oder `BLOCKED`-Zeile bleibt im append-only `front-events.log`; die Frage oder Blockade wird außerdem sofort mit `orca orchestration send --to term_6eae3083-5398-4d94-85e5-57a8f00d7065` an Front gesendet. Status und Rückfallwege bleiben bestehen.
 - **Series 1 und buffers (entschieden von Sascha, 10.11.2026):** Die früheren Entscheidungen zur Lizenzquellensuche und zum Ersatz von `buffers@0.1.1` sind überholt; Prerelease-Versuch und Alternativen-/Lizenzquellen-Recherche enden. Series 1 behält das stabile `exceljs@4.4.0` und die Kette `exceljs → unzipper → binary → buffers@0.1.1` auf dem Kandidaten mit PPTX-Fix (Linie `cc36c88`). Bestehende Integritäts-, Artefakt-, Test-, Review- und Node-Vergleichsregeln gelten weiter.
 - **Series-Plattformen (entschieden von Sascha, 10.11.2026):** Kein nativer Windows-Host oder Windows-Check; Windows-spezifische Pfade decken ausschließlich bestehende Tests ab. Jede Series-PR nennt Linux auf workhorse als geprüft, macOS erst nach abgeschlossenem nativem Build und menschlicher Abnahme sowie die fehlende native Windows-Prüfung. Der finale kombinierte SHA geht für den Mac-Build an Front; ausstehende Mac-Arbeit gilt nicht als geprüft. [Entscheidung](https://github.com/bussard76/exxperts/issues/22#issuecomment-6771263421).
