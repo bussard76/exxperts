@@ -36,3 +36,28 @@ test('alternate agent rules require an accepted ADR in the commit message', (t) 
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /Protected files changed/);
 });
+
+function pushHook(dir, local, branch, remote) {
+  return spawnSync(join(dir, '.githooks/pre-push'), ['origin', 'unused'], {
+    cwd: dir, encoding: 'utf8', input: `refs/heads/topic ${local} refs/heads/${branch} ${remote}\n`,
+  });
+}
+const zero = '0'.repeat(40);
+function commit(git, message) {
+  const result = git('commit', '-qam', message);
+  assert.equal(result.status, 0, result.stderr);
+  return git('rev-parse', 'HEAD').stdout.trim();
+}
+
+test('pre-push gates the previous and local main branches and refuses missing remote objects', (t) => {
+  const { dir, git } = repo(t);
+  writeFileSync(join(dir, 'factory.config.json'), JSON.stringify({ project: { mainBranch: 'old' } }));
+  git('add', 'factory.config.json');
+  const base = commit(git, 'base');
+  writeFileSync(join(dir, 'factory.config.json'), JSON.stringify({ project: { mainBranch: 'new' } }));
+  const tip = commit(git, 'change');
+  assert.notEqual(pushHook(dir, tip, 'old', base).status, 0);
+  assert.notEqual(pushHook(dir, tip, 'new', base).status, 0);
+  assert.match(pushHook(dir, tip, 'other', '1'.repeat(40)).stderr, /Fetch first/);
+  assert.equal(pushHook(dir, zero, 'old', '1'.repeat(40)).status, 0);
+});

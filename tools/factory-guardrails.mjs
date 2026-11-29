@@ -114,11 +114,20 @@ function protectedFiles(messagePath) {
 }
 
 // --- review-gate -------------------------------------------------------------------------------
+function gatedBranches(remoteSha) {
+  if (/^0+$/.test(remoteSha)) return [MAIN];
+  let before;
+  try { before = JSON.parse(tryGit("show", `${remoteSha}:factory.config.json`)).project?.mainBranch; } catch {}
+  if (typeof before !== "string" || !before || spawnSync("git", ["check-ref-format", "--branch", before], { stdio: "ignore" }).status !== 0) before = "main";
+  return [MAIN, before];
+}
 function reviewGate() {
   const updates = readFileSync(0, "utf8").trim().split("\n").filter(Boolean).map((l) => l.split(" "));
   for (const [, localSha, remoteRef, remoteSha] of updates) {
-    if (remoteRef !== `refs/heads/${MAIN}`) continue;
     if (/^0+$/.test(localSha)) continue; // deleting the branch introduces no commits
+    if (remoteRef.startsWith("refs/heads/") && !/^0+$/.test(remoteSha) && !shaExists(remoteSha)) fail(`The remote has commits on ${remoteRef} this clone does not. Fetch first.`);
+    const branch = gatedBranches(remoteSha).find((b) => remoteRef === `refs/heads/${b}`);
+    if (!branch) continue;
     const range = /^0+$/.test(remoteSha) ? localSha : `${remoteSha}..${localSha}`;
     const commits = tryGit("rev-list", "--no-merges", range).trim().split("\n").filter(Boolean);
     const merges = tryGit("rev-list", "--merges", range).trim().split("\n").filter(Boolean);
@@ -133,7 +142,7 @@ function reviewGate() {
       const covered = reviews.some((r) => shaExists(r.sha) && isAncestor(sha, r.sha) && isAncestor(r.sha, localSha));
       if (!covered) uncovered.push(files.some((f) => f.startsWith("<octopus")) ? `${sha.slice(0, 10)} (octopus merge: merge one branch at a time)` : sha.slice(0, 10));
     }
-    if (uncovered.length) fail(`Push to ${MAIN} rejected. Commits without a passing independent review:\n${uncovered.join("\n")}\nA findings file under docs/reviews/ with "Verdict: pass" and "Reviewed commit: <40-char SHA>" must be in the pushed tree, and each commit must be an ancestor of a reviewed SHA (merge the review branch into the wave).`);
+    if (uncovered.length) fail(`Push to ${branch} rejected. Commits without a passing independent review:\n${uncovered.join("\n")}\nA findings file under docs/reviews/ with "Verdict: pass" and "Reviewed commit: <40-char SHA>" must be in the pushed tree, and each commit must be an ancestor of a reviewed SHA (merge the review branch into the wave).`);
   }
 }
 const shaExists = (sha) => spawnSync("git", ["cat-file", "-e", `${sha}^{commit}`]).status === 0;
