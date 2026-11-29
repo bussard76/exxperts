@@ -61,3 +61,34 @@ test('pre-push gates the previous and local main branches and refuses missing re
   assert.match(pushHook(dir, tip, 'other', '1'.repeat(40)).stderr, /Fetch first/);
   assert.equal(pushHook(dir, zero, 'old', '1'.repeat(40)).status, 0);
 });
+
+test('unusable prior configuration falls back to main', (t) => {
+  for (const previous of [null, '{', '{}', '{"project":{"mainBranch":""}}', '{"project":{"mainBranch":42}}', '{"project":{"mainBranch":"bad name"}}']) {
+    const { dir, git } = repo(t);
+    if (previous !== null) { writeFileSync(join(dir, 'factory.config.json'), previous); git('add', 'factory.config.json'); }
+    writeFileSync(join(dir, 'factory.config.json'), '{}');
+    writeFileSync(join(dir, 'code.js'), 'first\n'); git('add', 'code.js');
+    const base = commit(git, 'base');
+    writeFileSync(join(dir, 'factory.config.json'), '{"project":{"mainBranch":"new"}}');
+    writeFileSync(join(dir, 'code.js'), 'second\n'); git('add', 'factory.config.json', 'code.js');
+    const tip = commit(git, 'change');
+    assert.notEqual(pushHook(dir, tip, 'main', base).status, 0, String(previous));
+  }
+});
+
+test('new branches use local main and a review covers its ancestor but not later changes', (t) => {
+  const { dir, git } = repo(t);
+  writeFileSync(join(dir, 'factory.config.json'), '{"project":{"mainBranch":"trunk"}}');
+  writeFileSync(join(dir, 'code.js'), 'first\n'); git('add', 'factory.config.json', 'code.js');
+  const base = commit(git, 'base');
+  writeFileSync(join(dir, 'code.js'), 'second\n');
+  const reviewed = commit(git, 'change');
+  assert.notEqual(pushHook(dir, reviewed, 'trunk', zero).status, 0);
+  assert.equal(pushHook(dir, reviewed, 'main', zero).status, 0);
+  mkdirSync(join(dir, 'docs/reviews'), { recursive: true });
+  writeFileSync(join(dir, 'docs/reviews/pass.md'), `Verdict: pass\nReviewed commit: ${reviewed}\n`);
+  git('add', 'docs/reviews/pass.md'); const tip = commit(git, 'review');
+  assert.equal(pushHook(dir, tip, 'trunk', base).status, 0);
+  writeFileSync(join(dir, 'code.js'), 'third\n'); const later = commit(git, 'later');
+  assert.notEqual(pushHook(dir, later, 'trunk', base).status, 0);
+});
