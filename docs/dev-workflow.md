@@ -154,6 +154,8 @@ Regeln, die das sicher machen:
 
 In einem frischen Tester- oder Wave-Checkout gehören die Ergebnisse von `npm ci` zum Gate-Nachweis. Prüfe im Installationslog den MCP-Postinstall und vor Browser-Tests die Verfügbarkeit von Chromium. Halte Installationslog und Gate-Commit zusammen fest. [Vollständiger Setup-Nachweis](coordinator.md#gate-setup-evidence)
 
+Starte einen gezielten Browser-Smoke erst nach erfolgreichem Build der benötigten App-Artefakte. Fehlen einem regulären TypeScript-Commit-Hook im frischen Checkout die generierten Runtime-Deklarationen, führe nach `npm ci` mit Lifecycle-Skripten `npm run build --prefix runtime` aus und wiederhole den Commit mit den regulären Hooks. Halte den ersten Setup-Fehler und das Build-Ergebnis beim Wiederholungslauf fest. [Build-Reihenfolge](coordinator.md#gate-setup-evidence)
+
 In einem Upstream-Checkout ohne Projektkonfiguration wähle den Gate-Runner über `FACTORY_CONFIG="$HOME/controller-exxperts/factory.config.json"`. Halte den geprüften Commit, bei Vergleichsläufen auch die Basis-SHA und die Projektzuordnung im Nachweis fest. [Gate-Setup und Zuordnung](coordinator.md#gate-setup-evidence)
 
 Bei einem Vollgate aus einem temporären Worker-Checkout gib die Orca-Dispatch-ID über `GATE_DISPATCH` mit. Eine Controller-Wave hat keine Worker-Dispatch-ID. Halte den Zeitmesstyp beim Gate-Ergebnis fest. Bei fehlendem oder ungültigem Lock-Marker ist die Zeit von der Einreihung bis zum Ende belegt, die Aufteilung bleibt offen. [Gate-Zuordnung und Zeitmessung](coordinator.md#gate-setup-evidence)
