@@ -17,6 +17,7 @@ let serverPort: number | undefined;
 let gatewayPort: number | undefined;
 let sentinelPort: number | undefined;
 const browserGroups = new Map<number, boolean>();
+const ownedProcesses = new Map<number, { closed: boolean; watchdog: boolean }>();
 const childScript = fileURLToPath(new URL("./suggestions-observation-child.ts", import.meta.url));
 const tsx = import.meta.resolve("tsx/esm");
 const browserExecutable = chromium.executablePath();
@@ -45,6 +46,8 @@ async function run(home: string, port: number, failure: boolean, fixture?: Await
  runner.on("message", (message: any) => {
   if (message?.kind === "ready") ready = true;
   if (message?.kind === "cleanup") cleaned = true;
+  if (message?.kind === "ownedStarted") ownedProcesses.set(message.pid, { closed: false, watchdog: message.watchdog });
+  if (message?.kind === "ownedClosed") { const owned = ownedProcesses.get(message.pid); if (owned) owned.closed = true; }
   if (message?.kind === "browserStarted") browserGroups.set(message.pid, false);
   if (message?.kind === "browserClosed") { assert.ok(browserGroups.has(message.pid)); browserGroups.set(message.pid, true); }
   if (message?.kind === "gatewaySync") { sendGateway(); if (runner.connected) runner.send({ kind: "gatewaySynced" }); }
@@ -64,6 +67,7 @@ async function run(home: string, port: number, failure: boolean, fixture?: Await
   assert.equal(result.code, 1);
   assert.ok(!ready && !cleaned, "abrupt bind failure precedes readiness and child cleanup");
   assert.equal(browserGroups.size, 0, "no browser was launched before readiness");
+  assert.equal(ownedProcesses.size, 0, "no supervised descendants started before the bind failure");
   assert.match(output, /already in use/);
   console.log("EADDRINUSE: expected exit 1, no readiness, child reaped");
  } else {
@@ -71,6 +75,8 @@ async function run(home: string, port: number, failure: boolean, fixture?: Await
   assert.equal(result.code, 0);
   assert.ok(ready && cleaned, "child reached readiness and completed cleanup");
   assert.ok(browserGroups.size > 0 && [...browserGroups.values()].every(Boolean), "browser processes were reaped by the child");
+  assert.ok([...ownedProcesses.values()].some((entry) => entry.watchdog), "the fixture watchdog was observed");
+  assert.ok([...ownedProcesses.values()].every((entry) => entry.closed), "all observed direct descendants were reaped by the child");
   for (const pid of browserGroups.keys()) {
    try { process.kill(-pid, 0); assert.fail("browser process group survived"); } catch (error: any) { if (error.code !== "ESRCH") throw error; }
   }
@@ -114,6 +120,17 @@ try {
  await attempt(() => {
   if (child?.pid) {
    try { process.kill(-child.pid, 0); throw Error("owned process group survived cleanup"); } catch (error: any) { if (error.code !== "ESRCH") throw error; }
+  }
+ });
+ for (const [pid, owned] of ownedProcesses) await attempt(async () => {
+  if (!owned.closed) {
+   try { process.kill(-pid, "SIGKILL"); } catch (error: any) { if (error.code !== "ESRCH") throw error; try { process.kill(pid, "SIGKILL"); } catch (inner: any) { if (inner.code !== "ESRCH") throw inner; } }
+  }
+  const deadline = Date.now() + 5000;
+  for (;;) {
+   try { process.kill(pid, 0); } catch (error: any) { if (error.code === "ESRCH") break; throw error; }
+   if (Date.now() >= deadline) throw Error("owned descendant survived cleanup");
+   await new Promise((resolve) => setTimeout(resolve, 50));
   }
  });
  for (const [pid, closed] of browserGroups) await attempt(async () => {

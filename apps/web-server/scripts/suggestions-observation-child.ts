@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import diagnosticsChannel from "node:diagnostics_channel";
+import type { ChildProcess } from "node:child_process";
 import { chromium } from "playwright";
 import { createRequire } from "node:module";
 import { installObservationLoader } from "./suggestions-observation-loader.js";
@@ -15,6 +17,25 @@ const originalSend = descriptor.value;
 let loader: ReturnType<typeof installObservationLoader> | undefined;
 let app: any;
 let installed = false;
+const ownedChildren: Array<{ process: ChildProcess; closed: Promise<void>; watchdog: boolean }> = [];
+let childTrackingFailed = false;
+const trackChild = (message: unknown) => {
+ try {
+  const child = (message as { process: ChildProcess }).process;
+  const entry = { process: child, closed: Promise.resolve(), watchdog: false };
+  entry.closed = new Promise<void>((resolve) => child.once("close", () => { try { process.send?.({ kind: "ownedClosed", pid: child.pid }); } catch { childTrackingFailed = true; } resolve(); }));
+  ownedChildren.push(entry);
+  child.once("spawn", () => {
+   try {
+    if (!child.pid) throw Error("child process has no pid");
+    entry.watchdog = child.spawnargs.includes("exxperts-smoke-watchdog");
+    process.send?.({ kind: "ownedStarted", pid: child.pid, watchdog: entry.watchdog });
+   } catch { childTrackingFailed = true; }
+  });
+  child.once("error", () => { childTrackingFailed = true; });
+ } catch { childTrackingFailed = true; }
+};
+diagnosticsChannel.subscribe("child_process", trackChild);
 try {
  for (let i = 0; i < 4097; i++) record({ kind: "turn", roomId: "test", threadId: "test", turnId: "test", answerId: "test" });
  assert.ok(observationFailed(), "overflow fails closed");
@@ -55,6 +76,16 @@ try {
  const errors: unknown[] = [];
  try { closeDetachedSockets(); } catch (error) { errors.push(error); }
  try { if (app) await app.close(); } catch (error) { errors.push(error); }
+ try {
+  for (const child of ownedChildren.filter((entry) => entry.watchdog)) child.process.stdin?.end();
+  await Promise.race([
+   Promise.all(ownedChildren.map((entry) => entry.closed)),
+   new Promise<never>((_, reject) => { const timer = setTimeout(() => reject(Error("owned child processes did not close")), 10000); timer.unref(); }),
+  ]);
+  assert.ok(!childTrackingFailed, "child process tracking had no errors");
+  if (process.env.T24_OBSERVATION_FAILURE !== "1") assert.ok(ownedChildren.some((entry) => entry.watchdog), "fixture watchdog was supervised");
+ } catch (error) { errors.push(error); }
+ diagnosticsChannel.unsubscribe("child_process", trackChild);
  try { if (installed) Object.defineProperty(WebSocket.prototype, "send", descriptor); } catch (error) { errors.push(error); }
  try { await loader?.close(); } catch (error) { errors.push(error); }
  try {
