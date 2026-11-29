@@ -27,3 +27,12 @@ test('pre-commit refuses a staged clone-local standard symlink but accepts an or
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /clone.s standard/);
 });
+
+test('alternate agent rules require an accepted ADR in the commit message', (t) => {
+  const { dir, git } = repo(t);
+  writeFileSync(join(dir, 'AGENTS.factory.md'), 'invented rules\n');
+  git('add', 'AGENTS.factory.md');
+  const result = git('commit', '-qm', 'rules');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Protected files changed/);
+});
