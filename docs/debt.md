@@ -11,6 +11,7 @@ Every known debt, with origin, risk, proposal and size. Reviews add debt candida
 | D03 | edge-case | T5 review 2; `persistent-room-workspace-markdown-files.ts` | Minor: atomic replacement can change a file’s existing mode to 0600. | Preserve the existing mode and test saving a disposable file with a non-default mode. | S | open |
 | D04 | edge-case | T5 review 2; `WorkspaceImageExtension.ts` | Minor: preservation of HTML image attributes is unverified and may lose markup. | Clarify supported HTML image attributes and test round-trip preservation if required. | S | open |
 | D05 | edge-case | T5 review 2; `MarkdownEditorPane.tsx` | Minor: autosave timing starts with the first edit rather than the latest edit. | Reset the timer on each edit and test the intended idle interval. | S | open |
+| D06 | tests | [TFACTORY-UPDATE Tester R1](reviews/TFACTORY-UPDATE-IMPLEMENTATION-review-1.md), `scripts/factory-guardrails.test.mjs` | Minor. The committed fixture can miss regressions in fallback for missing or unusable prior configuration. The independent corrected run passed. | Commit each prior fixture before changing the working copy so the hook reads the intended previous configuration. | S | open |
 
 Categories: `tests`, `edge-case`, `security`, `load`, `style`, `tooling`, `flake`.
 
