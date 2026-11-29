@@ -65,8 +65,16 @@ function assert(condition: unknown, message: string): asserts condition {
 // Synthetic OpenAI-compatible gateway: every request records the model it was
 // for and the reasoning_effort the runtime asked for (absent = no reasoning).
 // ---------------------------------------------------------------------------
-type GatewayRequest = { model: string; reasoningEffort: string | null };
+type GatewayRequest = { model: string; reasoningEffort: string | null; purpose: "suggestion" | "chat"; turn: string | undefined };
 const gatewayRequests: GatewayRequest[] = [];
+let holdSuggestion = false;
+let releaseSuggestion: (() => void) | undefined;
+let suggestionArrived: (() => void) | undefined;
+let heldSuggestion!: Promise<void>;
+function armSuggestion(): void {
+	holdSuggestion = true;
+	heldSuggestion = new Promise((resolve) => { suggestionArrived = resolve; });
+}
 
 function sseChunk(payload: unknown): string {
 	return `data: ${JSON.stringify(payload)}\n\n`;
@@ -82,21 +90,31 @@ const gateway = http.createServer((req, res) => {
 	req.on("end", () => {
 		let parsed: any = {};
 		try { parsed = JSON.parse(body); } catch {}
-		const model = String(parsed?.model ?? "");
-		gatewayRequests.push({ model, reasoningEffort: typeof parsed?.reasoning_effort === "string" ? parsed.reasoning_effort : null });
-		res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
-		const base = { id: `cmpl_${gatewayRequests.length}`, object: "chat.completion.chunk", created: Math.floor(Date.now() / 1000), model };
-		res.write(sseChunk({ ...base, choices: [{ index: 0, delta: { role: "assistant", content: "" }, finish_reason: null }] }));
-		for (const chunk of ANSWER_CHUNKS) {
-			res.write(sseChunk({ ...base, choices: [{ index: 0, delta: { content: chunk }, finish_reason: null }] }));
-		}
-		res.write(sseChunk({
-			...base,
-			choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-			usage: { prompt_tokens: 40, completion_tokens: 8, total_tokens: 48 },
-		}));
-		res.write("data: [DONE]\n\n");
-		res.end();
+		const suggestion = JSON.stringify(parsed.messages?.[0] ?? "").includes("Generate next prompt suggestions");
+		const capture = () => {
+			const model = String(parsed?.model ?? "");
+			const turn = suggestion ? undefined : JSON.stringify(parsed.messages ?? []).match(/fixture-effort-\d+/g)?.at(-1);
+			console.log(`  fixture request: ${suggestion ? "suggestion" : `chat ${turn ?? "unlabelled"}`}`);
+			gatewayRequests.push({ model, purpose: suggestion ? "suggestion" : "chat", turn, reasoningEffort: typeof parsed?.reasoning_effort === "string" ? parsed.reasoning_effort : null });
+			res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+			const base = { id: `cmpl_${gatewayRequests.length}`, object: "chat.completion.chunk", created: Math.floor(Date.now() / 1000), model };
+			res.write(sseChunk({ ...base, choices: [{ index: 0, delta: { role: "assistant", content: "" }, finish_reason: null }] }));
+			for (const chunk of ANSWER_CHUNKS) {
+				res.write(sseChunk({ ...base, choices: [{ index: 0, delta: { content: chunk }, finish_reason: null }] }));
+			}
+			res.write(sseChunk({
+				...base,
+				choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+				usage: { prompt_tokens: 40, completion_tokens: 8, total_tokens: 48 },
+			}));
+			res.write("data: [DONE]\n\n");
+			res.end();
+		};
+		if (suggestion && holdSuggestion) {
+			holdSuggestion = false;
+			releaseSuggestion = capture;
+			suggestionArrived?.();
+		} else capture();
 	});
 });
 
@@ -228,11 +246,14 @@ class WsHarness {
 // what the provider was asked for. A real user types between turns; this
 // harness does not, so a prompt landing in the previous turn's bookkeeping
 // window is retried rather than treated as a failure.
+let turnNumber = 0;
 async function runTurn(harness: WsHarness, frame: Frame): Promise<GatewayRequest> {
+	const turn = `fixture-effort-${++turnNumber}`;
 	for (let attempt = 0; attempt < 40; attempt++) {
 		const before = gatewayRequests.length;
 		const fromIndex = harness.frames.length;
-		harness.send({ type: "prompt", text: "Say something short.", ...frame });
+		if (releaseSuggestion) { releaseSuggestion(); releaseSuggestion = undefined; }
+		harness.send({ type: "prompt", text: `Say something short. ${turn}`, ...frame });
 		const settledIndex = await harness.waitFor(
 			(row) => (row.type === "event" && row.event?.type === "agent_end") || (row.type === "error" && /still running|is cancelling/.test(String(row.message ?? ""))),
 			"turn end",
@@ -244,7 +265,14 @@ async function runTurn(harness: WsHarness, frame: Frame): Promise<GatewayRequest
 			continue;
 		}
 		assert(gatewayRequests.length > before, "the turn should have reached the provider");
-		return gatewayRequests[before];
+		if (frame.effort === "turbo") {
+			assert(gatewayRequests[before].purpose === "suggestion", "staged suggestion must precede the chat");
+			const chat = gatewayRequests.slice(before).find((request) => request.purpose === "chat" && request.turn === turn);
+			assert(chat && chat.reasoningEffort === "low", "the staged actual chat must retain low effort");
+		}
+		const chat = gatewayRequests.slice(before).find((request) => request.purpose === "chat" && request.turn === turn);
+		assert(chat, "the intended chat should have reached the provider");
+		return chat;
 	}
 	throw new Error("the room never accepted a new turn");
 }
@@ -413,7 +441,9 @@ try {
 	pass("a prompt frame with effort applies the level and persists it for the conversation");
 
 	// --- 4. A prompt WITHOUT `effort` inherits the sticky level --------------
+	armSuggestion();
 	const inheritedTurn = await runTurn(ws, {});
+	await heldSuggestion;
 	assert(inheritedTurn.reasoningEffort === "low", `a frame without effort should inherit the sticky level, got ${JSON.stringify(inheritedTurn.reasoningEffort)}`);
 	assert(readStickyLevel(roomId, conversationId) === "low", `an inheriting turn must not rewrite the stored choice, got ${JSON.stringify(readStickyLevel(roomId, conversationId))}`);
 	pass("a prompt frame without effort inherits the conversation's sticky level and rewrites nothing");

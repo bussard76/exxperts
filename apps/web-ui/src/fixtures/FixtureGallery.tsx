@@ -179,6 +179,8 @@ function fixtureActionButtons(actions: InRoomChatActionItem[] | undefined) {
 	});
 }
 
+const FAKE_SUGGESTIONS = ["Summarize the next steps", "What should we consider?", "Draft a short outline"];
+
 function InRoomChatFixtureScreen({ fixture, theme }: { fixture: InRoomChatFixtureState; theme: ThemeMode }) {
 	const composerPlaceholder = fixture.composerPlaceholder ?? (fixture.busy ? "Working… Enter to queue" : `Ask ${fixture.activeDisplay}…`);
 	const onSend = (_text: string) => false;
@@ -207,6 +209,7 @@ function InRoomChatFixtureScreen({ fixture, theme }: { fixture: InRoomChatFixtur
 			empty={fixture.items.length === 0}
 			onSend={onSend}
 			composerPlaceholder={composerPlaceholder}
+			composerSuggestions={fixture.id === "in-room-suggestions" ? FAKE_SUGGESTIONS : undefined}
 			sendUnavailable={!fixture.connected}
 			initialDraftValue={fixture.inputValue}
 			draftResetKey={fixture.id}

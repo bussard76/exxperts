@@ -59,8 +59,8 @@ function setAnthropicAuth(type: "oauth" | "api_key" | "none"): void {
 	const authPath = path.join(agentDir, "auth.json");
 	const existing = fs.existsSync(authPath) ? JSON.parse(fs.readFileSync(authPath, "utf-8")) : {};
 	if (type === "none") delete existing.anthropic;
-	else if (type === "oauth") existing.anthropic = { type: "oauth", access: "sk-ant-oat-synthetic-do-not-print", refresh: "synthetic-refresh", expires: Date.now() + 600_000 };
-	else existing.anthropic = { type: "api_key", key: "sk-ant-api-synthetic-do-not-print" };
+	else if (type === "oauth") existing.anthropic = { type: "oauth", access: "sk-ant-oat-test", refresh: "synthetic-refresh", expires: Date.now() + 600_000 };
+	else existing.anthropic = { type: "api_key", key: "sk-ant-test" };
 	fs.mkdirSync(path.dirname(authPath), { recursive: true, mode: 0o700 });
 	fs.writeFileSync(authPath, JSON.stringify(existing), { mode: 0o600 });
 }
@@ -107,7 +107,15 @@ const ANTHROPIC_TOOL_CALL_STREAM = [
 ].join("");
 
 /** Every request body that reached a provider endpoint, newest last. */
-const captured: Array<{ path: string; body: any }> = [];
+const captured: Array<{ path: string; body: any; purpose: "suggestion" | "chat"; turn: string | undefined }> = [];
+let holdSuggestion = false;
+let releaseSuggestion: (() => void) | undefined;
+let suggestionArrived: (() => void) | undefined;
+let heldSuggestion!: Promise<void>;
+function armSuggestion(): void {
+	holdSuggestion = true;
+	heldSuggestion = new Promise((resolve) => { suggestionArrived = resolve; });
+}
 /**
  * Scripted answers for the next Anthropic requests, and a hook that runs when
  * each one arrives. Lets a test change the world mid-turn, between two round
@@ -123,12 +131,22 @@ function startStubProvider(): Promise<{ port: number; close: () => Promise<void>
 		req.on("end", () => {
 			let body: any = null;
 			try { body = JSON.parse(raw); } catch {}
-			captured.push({ path: req.url ?? "", body });
-			const anthropic = (req.url ?? "").includes("/messages");
-			const scripted = anthropic ? anthropicScript.shift() : undefined;
-			scripted?.onRequest?.();
-			res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
-			res.end(scripted ? scripted.stream : anthropic ? ANTHROPIC_STREAM : COMPLETIONS_STREAM);
+			const suggestion = JSON.stringify(body?.system ?? "").includes("Generate next prompt suggestions");
+			const capture = () => {
+				const turn = suggestion ? undefined : JSON.stringify(body?.messages ?? []).match(/fixture-search-\d+/g)?.at(-1);
+				console.log(`  fixture request: ${suggestion ? "suggestion" : `chat ${turn ?? "unlabelled"}`}`);
+				captured.push({ path: req.url ?? "", body, purpose: suggestion ? "suggestion" : "chat", turn });
+				const anthropic = (req.url ?? "").includes("/messages");
+				const scripted = anthropic && !suggestion ? anthropicScript.shift() : undefined;
+				scripted?.onRequest?.();
+				res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+				res.end(scripted ? scripted.stream : anthropic ? ANTHROPIC_STREAM : COMPLETIONS_STREAM);
+			};
+			if (suggestion && holdSuggestion) {
+				holdSuggestion = false;
+				releaseSuggestion = capture;
+				suggestionArrived?.();
+			} else capture();
 		});
 	});
 	return new Promise((resolve) => {
@@ -165,7 +183,7 @@ async function runRoomTurnChecks(): Promise<void> {
 		// the network to refresh it. The token spells the subscription surface,
 		// which is the shape the real profile sends.
 		writeJson(path.join(agentDir, "auth.json"), {
-			anthropic: { type: "oauth", access: "sk-ant-oat-synthetic-do-not-print", refresh: "synthetic-refresh", expires: Date.now() + 600_000 },
+			anthropic: { type: "oauth", access: "sk-ant-oat-test", refresh: "synthetic-refresh", expires: Date.now() + 600_000 },
 			"openai-compatible": { type: "api_key", key: "synthetic-gateway-key" },
 		});
 		const productAppDir = path.join(tempHome, ".exxperts", "app");
@@ -191,13 +209,15 @@ async function runRoomTurnChecks(): Promise<void> {
 			await executePersistentRoomBackgroundPrompt({
 				roomId,
 				target: { kind: "fresh-thread", model },
-				prompt: "What happened today?",
+				prompt: `What happened today? fixture-search-${turn}`,
 				executionId: `native-search-smoke-${turn}`,
 				cwd: tempHome,
 				agentDir,
 			} as any);
 			assert(captured.length > before, `turn ${turn} never reached the stub provider`);
-			return captured[before].body;
+			const chat = captured.slice(before).find((request) => request.purpose === "chat" && request.turn === `fixture-search-${turn}`);
+			assert(chat, `turn ${turn}: the intended chat never reached the stub provider`);
+			return chat.body;
 		}
 
 		// (a) Provider search on, Claude room: the declaration is on the request
@@ -454,11 +474,14 @@ async function runLiveRoomFlip(roomId: string): Promise<void> {
 			socket.addEventListener("error", () => reject(new Error("websocket failed to connect")));
 		});
 
+		let liveTurnNumber = 100;
 		async function liveTurn(label: string): Promise<any> {
+			const turn = `fixture-search-${++liveTurnNumber}`;
 			for (let attempt = 0; attempt < 40; attempt++) {
 				const before = captured.length;
 				const fromIndex = frames.length;
-				socket.send(JSON.stringify({ type: "prompt", text: "Say something short." }));
+				if (releaseSuggestion) { releaseSuggestion(); releaseSuggestion = undefined; }
+				socket.send(JSON.stringify({ type: "prompt", text: `Say something short. ${turn}` }));
 				const settleDeadline = Date.now() + 25_000;
 				let settled: any = null;
 				while (Date.now() < settleDeadline && !settled) {
@@ -472,7 +495,14 @@ async function runLiveRoomFlip(roomId: string): Promise<void> {
 				if (!settled) throw new Error(`${label}: the turn never settled; frames: ${frames.map((f) => f.type).join(",")}`);
 				if (settled.type === "error") { await new Promise((resolve) => setTimeout(resolve, 250)); continue; }
 				assert(captured.length > before, `${label}: the turn never reached the provider`);
-				return captured[before].body;
+				if (label === "credential store unreadable") {
+					assert(captured[before].purpose === "suggestion", "staged suggestion must precede the chat");
+					const chat = captured.slice(before).find((request) => request.purpose === "chat" && request.turn === turn);
+					assert(chat?.body.tools?.some((tool: any) => tool.type === "web_search_20250305"), "the staged actual chat must retain provider search");
+				}
+				const chat = captured.slice(before).find((request) => request.purpose === "chat" && request.turn === turn);
+				assert(chat, `${label}: the intended chat never reached the provider`);
+				return chat.body;
 			}
 			throw new Error(`${label}: the room never accepted a new turn`);
 		}
@@ -498,7 +528,9 @@ async function runLiveRoomFlip(roomId: string): Promise<void> {
 		assert(second.tools?.some((tool: any) => tool.name === "web_search" && !tool.type), `and the room's own web_search must be registered again, got ${JSON.stringify(toolNames(second))}`);
 
 		await putProviderSearch(true);
+		armSuggestion();
 		const third = await liveTurn("provider search back on");
+		await heldSuggestion;
 		assert(third.tools?.some((tool: any) => tool.type === "web_search_20250305"), `and back again, still no reconnect, got ${JSON.stringify(toolNames(third))}`);
 		// Honest about what this last assertion can and cannot see. The payload
 		// filter would remove a client web_search whether or not the session
@@ -526,7 +558,7 @@ async function runLiveRoomFlip(roomId: string): Promise<void> {
 		// half, the assertion above would also pass on a server that never reads
 		// the file again at all.
 		const parsedAuth = JSON.parse(authBackup);
-		parsedAuth.anthropic = { type: "api_key", key: "sk-ant-api-synthetic-do-not-print" };
+		parsedAuth.anthropic = { type: "api_key", key: "sk-ant-test" };
 		fs.writeFileSync(authPath, JSON.stringify(parsedAuth), { mode: 0o600 });
 		const afterRealChange = await liveTurn("switched to an API key");
 		assert(!afterRealChange.tools?.some((tool: any) => tool.type === "web_search_20250305"),

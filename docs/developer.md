@@ -74,6 +74,8 @@ The app (`exxperts`, `./scripts/exxperts-web`, or the desktop app) is the one pr
 
 In a room's composer, Up recalls earlier prompts from that room when the caret is on the first line; Down moves forward and restores the original draft after the newest prompt. Escape also restores the draft. Consecutive duplicate prompts appear once, and recall never sends a message. History comes from the room's transcript and survives reload when that transcript is restored; consults sent to other rooms and attachment-only messages are excluded. The @ mention picker keeps its arrow keys while open.
 
+After an answer finishes, its leading room window can show up to three suggested next prompts in the empty composer. Tab and Shift+Tab cycle when at least two are available; Right Arrow inserts the selected suggestion without sending it, and Escape hides suggestions until the next answer. Suggestions are temporary and disappear on a new prompt, room or thread change, or reconnect. System and connection hints take priority, and the mention picker keeps its keyboard controls.
+
 ## Workspace file previews
 
 Within a room's granted workspace, select a PDF, image, `.html`, `.htm`, or `.docx` file in the file tree to open a read-only tab beside Markdown files. The room topbar can fold the right pane while keeping its tabs and their state; opening a different file unfolds it again. PDF pages and Word documents are rendered in an isolated child; Word content is displayed in a sandboxed frame, and external document resources are blocked. Preview tabs keep their loaded content when reselected; close and reopen a tab to load the file again. HTML scripts run in a sandbox that blocks data fetching, network images and forms. A script can still navigate its own frame to an external URL, including one carrying file content; Sascha accepted this risk. HTML is decoded as UTF-8, replacing invalid byte sequences. Legacy `.doc` files show guidance to save as `.docx`.
@@ -110,6 +112,13 @@ rewrite a whole memory. Workers run as
 isolated, tool-less sessions (`persistent-agent-worker-runtime.ts`)
 on the room's Memory model (`room-models.ts`), drawn from the models
 each provider approves (`persistent-agent-ai-profiles.ts`).
+
+The suggestion producer sends up to three provably completed text exchanges
+to the answering provider's configured Memorize model after a successful
+answer with a leading window. It excludes attachments and tool results, keeps
+the result in memory only, and records the model usage as suggestions. The
+provider's retention policy for this call is the same as for ordinary room
+calls to that provider.
 
 ### Room tool boundary
 
@@ -158,3 +167,9 @@ See [`packaging-local.md`](packaging-local.md) for packaging validation commands
 - [`provider-setup.md`](provider-setup.md): provider setup, and which model a room uses.
 - [`mcp.md`](mcp.md)
 - Historical extension and collaboration notes live in the development repository's archive and are not part of public releases.
+
+## Thinking Sweep lab
+
+The controlled fake-provider smoke (`npx tsx apps/web-server/scripts/thinking-levels-sweep-smoke.ts`) starts its own loopback server and private temporary state, suppresses suggestion workers there, and removes the state afterward. Run it in an isolated test session with no other clients and invented data. The marker and token catch accidental misconfiguration; they do not exclude another process running as the same user. The existing `--run` attachment does not establish that isolation.
+
+Sweep cost and budget figures are observed socket totals, not a complete bill: failed or aborted calls and missing usage can have unknown cost, and recorder completion is not a departure barrier. The recorder covers only its configured hosts and transports and may retain provider error text; use synthetic data and errors.
