@@ -5,7 +5,7 @@ import { installObservationLoader } from "./suggestions-observation-loader.js";
 import { clearObservations, observationFailed, observations, record } from "./suggestions-observation-recorder.js";
 import { baseUrl, closeDetachedSockets, DETACHED_LIMIT_OVERRIDE_MS, DETACHED_SILENCE_OVERRIDE_MS, gatewayRequests, smokeEnv, waitUntil } from "./persistent-room-detached-turn-setup.js";
 
-process.env.T24_BROWSER_EXECUTABLE = chromium.executablePath();
+process.env.T24_BROWSER_EXECUTABLE ??= chromium.executablePath();
 const require = createRequire(new URL("../src/index.ts", import.meta.url));
 const pluginRequire = createRequire(require.resolve("@fastify/websocket"));
 assert.equal(require.resolve("ws"), pluginRequire.resolve("ws"));

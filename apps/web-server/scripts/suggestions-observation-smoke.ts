@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
+import { chromium } from "playwright";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -18,6 +19,7 @@ let sentinelPort: number | undefined;
 const browserGroups = new Map<number, boolean>();
 const childScript = fileURLToPath(new URL("./suggestions-observation-child.ts", import.meta.url));
 const tsx = import.meta.resolve("tsx/esm");
+const browserExecutable = chromium.executablePath();
 const listen = async (port = 0) => {
  const server = net.createServer();
  await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(port, "127.0.0.1", resolve); });
@@ -29,7 +31,7 @@ async function run(home: string, port: number, failure: boolean, fixture?: Await
  fs.mkdirSync(home, { recursive: true });
  const runner = spawn(process.execPath, ["--import", tsx, childScript], {
   detached: true, stdio: ["ignore", "pipe", "pipe", "ipc"],
-  env: { ...process.env, DOTENV_CONFIG_PATH: path.join(home, ".env"), T24_OBSERVATION_CHILD: "1", T24_OBSERVATION_FAILURE: failure ? "1" : "0", T24_OBSERVATION_HOME: home, T24_OBSERVATION_PORT: String(port), EXXPERTS_SCHEDULER_PREFLIGHT_LOOP_INTERVAL_MS: "1000", EXXPERTS_SCHEDULER_EXECUTION_LOOP_INTERVAL_MS: "1000" },
+  env: { ...process.env, DOTENV_CONFIG_PATH: path.join(home, ".env"), TMPDIR: home, TMP: home, TEMP: home, XDG_CONFIG_HOME: path.join(home, "config"), XDG_CACHE_HOME: path.join(home, "cache"), XDG_DATA_HOME: path.join(home, "data"), XDG_STATE_HOME: path.join(home, "state"), T24_BROWSER_EXECUTABLE: browserExecutable, T24_OBSERVATION_CHILD: "1", T24_OBSERVATION_FAILURE: failure ? "1" : "0", T24_OBSERVATION_HOME: home, T24_OBSERVATION_PORT: String(port), EXXPERTS_SCHEDULER_PREFLIGHT_LOOP_INTERVAL_MS: "1000", EXXPERTS_SCHEDULER_EXECUTION_LOOP_INTERVAL_MS: "1000" },
  });
  child = runner;
  let output = "";
