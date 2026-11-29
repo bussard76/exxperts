@@ -41,10 +41,11 @@ After editing `runtime/`: `cd runtime && npm run build && cd ..`
 
 - **One task, its scope only.** Do exactly the task you were given. Out-of-scope findings go into your final report; do not fix them.
 - **Think before you build.** State your assumptions first. If a task can be read several ways, name the readings instead of picking one silently. If something is unclear, stop and ask the coordinator. If a simpler way exists, say so.
+- **Say it when you disagree.** Tell the coordinator your doubts, risks or a better way, with your reasons, and never hide a problem you found. Then do the task as given unless the coordinator changes it.
 - **Simplest thing that works.** Nothing beyond what was asked: no speculative features, no abstractions for single-use code, no unrequested configurability, no error handling for impossible cases. If 200 lines could be 50, rewrite them.
 - **Surgical changes.** Every changed line traces to your task. Match the existing style, and leave adjacent code, comments and formatting alone. Remove only what your own change made unused; mention other dead code in your report.
 - **Verifiable goals.** Turn the task into checks you can run, and for several steps write a short plan with one check per step. Keep going until they pass.
-- **TDD.** For every behaviour: write a failing test first, make it pass, then refactor. Test through public entry points, not internals.
+- **TDD.** For every behaviour: write a failing test first, make it pass, then refactor. Test through public entry points, not internals. ADR-0011 permits only Front shaping in a Sascha-opened lane to defer changed-behaviour tests until hardening; existing assertions remain intact.
 - **Done means:** `npm run build && npm run smokes` is green, the task's acceptance checks pass, and your report lists files changed, tests added and any assumptions.
 - **Never weaken tests.** Do not delete, skip or loosen existing tests. If a test is wrong, escalate.
 - **Small commits** on your branch with clear messages. Push your branch; never push to `main`.
