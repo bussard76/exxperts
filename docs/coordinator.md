@@ -72,6 +72,8 @@ Controller prepares the hardening spec and architecture impact from that exact h
 
 For a full gate in a fresh Tester or integration checkout, run `npm ci` with lifecycle scripts and keep the install log for that checkout. Before starting the gate, confirm the MCP adapter postinstall succeeded and the Chromium executable is available when the gate includes browser checks. Cite the gate revision and setup evidence together. If setup is incomplete, record the setup failure, repair it, and run the gate with verified setup. Keep any earlier failed run in the report.
 
+Wait for the build that produces the application assets used by a focused browser smoke to finish successfully before launching the smoke. If a normal TypeScript commit hook in a fresh checkout fails because generated runtime declarations are missing, run `npm run build --prefix runtime` after the lifecycle install and retry the commit with its normal hooks. Keep the original setup failure and the build result with the rerun evidence.
+
 For a gate in an upstream-based checkout without the project `factory.config.json`, prefix the normal gate command with `FACTORY_CONFIG="$HOME/controller-exxperts/factory.config.json"` on workhorse2. Run the command from the checkout under review. Record the tested SHA, the comparison base SHA when applicable, and the project attribution alongside the raw result. If the attribution is missing, keep the result and record the gap.
 
 Set `GATE_DISPATCH` to the actual Orca dispatch ID when a worker runs a full gate from a temporary checkout. In a registered worktree the runner can also resolve a matching worker record. A Controller integration wave has no worker dispatch.
