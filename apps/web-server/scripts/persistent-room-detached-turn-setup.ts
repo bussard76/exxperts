@@ -103,9 +103,10 @@ export function assert(condition: unknown, message: string): asserts condition {
 // ---------------------------------------------------------------------------
 export type GatewayRequest = {
 	model: string;
+	endpoint?: string;
 	syntheticBackground?: boolean;
 	suggestion?: boolean;
-	request?: { messages: any[]; maxTokens: number; tools: unknown };
+	request?: { messages: any[]; maxTokens: number; tools: unknown; reasoningEffort?: string };
 	/** The away-limits case it played (`QUIET_STREAM_MARKER:a`), and when it came and was aborted (epoch ms). */
 	played?: string;
 	/** The model call after a tool's result. */
@@ -178,7 +179,7 @@ export const gateway = http.createServer((req, res) => {
 		const chunks = suggestion ? [suggestionResponse!] : empty ? [""] : multipart ? ["After the tool."] : hang ? HANG_ANSWER_CHUNKS : big ? BIG_ANSWER_CHUNKS : slow ? SLOW_ANSWER_CHUNKS : FAST_ANSWER_CHUNKS;
 		let allowed = suggestion && holdSuggestionResponse ? 0 : slow || hang || big ? 1 : chunks.length;
 		const record: GatewayRequest = {
-			model, roles, ...(process.env.T24_OBSERVATION_HOME && body.includes("Prepare a short fictional summary.") ? { syntheticBackground: true } : {}), ...(suggestion ? { suggestion: true, request: { messages, maxTokens: parsed.max_completion_tokens ?? parsed.max_tokens, tools: parsed.tools } } : {}), startedAt: Date.now(), slow: slow || big, hang, aborted: false, finished: false, sent: 0,
+			model, endpoint: String(req.url ?? ""), roles, ...(process.env.T24_OBSERVATION_HOME && body.includes("Prepare a short fictional summary.") ? { syntheticBackground: true } : {}), ...(suggestion ? { suggestion: true, request: { messages, maxTokens: parsed.max_completion_tokens ?? parsed.max_tokens, tools: parsed.tools, reasoningEffort: parsed.reasoning_effort } } : {}), startedAt: Date.now(), slow: slow || big, hang, aborted: false, finished: false, sent: 0,
 			release: (count) => {
 				allowed = count === undefined ? chunks.length : Math.min(chunks.length, allowed + count);
 				writeNext();

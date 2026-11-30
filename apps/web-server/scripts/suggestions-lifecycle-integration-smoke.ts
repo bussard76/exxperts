@@ -5,13 +5,14 @@ import { chromium, type Page } from "playwright";
 import { SMOKE_AUTH_TOKEN } from "./smoke-server-process.js";
 import { baseUrl, createRoom, EMPTY_MARKER, gatewayRequests, putThread, reportDetachedFailure, requestJson, setSuggestionResponse, SLOW_MARKER, syncObservationGateway, startDetachedServer, stopDetachedServer, waitDetached, waitUntil, WsHarness } from "./persistent-room-detached-turn-setup.js";
 
+const completionTimes = new WeakMap<object, number>();
 type Observation = { received: any[]; sent: any[] };
 function observe(page: Page): Observation[] {
  const sockets: Observation[] = [];
  page.on("websocket", (socket) => {
   const entry: Observation = { received: [], sent: [] };
   sockets.push(entry);
-  socket.on("framereceived", ({ payload }) => { try { entry.received.push(JSON.parse(String(payload))); } catch {} });
+  socket.on("framereceived", ({ payload }) => { try { const frame = JSON.parse(String(payload)); if (frame.type === "answer_lifecycle" && frame.phase === "complete") completionTimes.set(frame, performance.now()); entry.received.push(frame); } catch {} });
   socket.on("framesent", ({ payload }) => { try { entry.sent.push(JSON.parse(String(payload))); } catch {} });
  });
  return sockets;
@@ -114,6 +115,11 @@ try {
    verifyDelivery(room, ready.conversationId, originalTurns[0]!.answerId!);
   }
   await adopter.waitForFunction(() => document.querySelector(".composer textarea")?.getAttribute("placeholder") === "A follow-up");
+  const emission = observations.find((entry) => entry.kind === "emission" && entry.type === "answer_lifecycle" && entry.phase === "complete" && entry.answerId === liveSocket[completion].answerId && entry.roomId === room);
+  if (process.env.T24_OBSERVATION_CHILD) assert.ok(emission, "successful answer completion is observed at the producer");
+  const elapsed = performance.now() - (emission?.observedAt ?? completionTimes.get(liveSocket[completion])!);
+  assert.ok(Number.isFinite(elapsed) && elapsed < 2000, `immediate fake completion to visible hint: ${elapsed.toFixed(1)} ms`);
+  console.log(`fake completion to visible hint: ${elapsed.toFixed(1)} ms`);
   await adopter.close();
 
   const ownershipRoom = await createRoom("Ownership Room");

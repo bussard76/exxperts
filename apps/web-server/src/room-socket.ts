@@ -2040,7 +2040,9 @@ app.get("/ws", { websocket: true, exposeHeadRoute: false }, async (socket, req) 
 			const leader = detachedFromClient ? detachedCookingHandle?.adopterConnectionId : connectionId;
 			if (!leader || (detachedFromClient ? !cookingTurnSink : socket.readyState !== socket.OPEN) || persistentRoomLiveSessions.get(persistentAgentIdForSession)?.connectionId !== leader) return;
 			const profile = getAvailablePersistentAgentAiProfiles().find((entry) => entry.providerId === provider);
-			const modelLock = profile?.processes.absorb;
+			const modelLock = provider === "openai-codex" ? { provider, model: "gpt-6-luna" }
+				: provider === "anthropic" || provider === "anthropic-api-key" ? { provider, model: "claude-haiku-5-5" }
+				: profile?.processes.absorb;
 			if (!modelLock || modelLock.provider !== provider) return;
 			const registry = getWebChatModelRegistry();
 			const model = registry.find(modelLock.provider, modelLock.model);
@@ -2091,6 +2093,7 @@ app.get("/ws", { websocket: true, exposeHeadRoute: false }, async (socket, req) 
 				signal: controller.signal,
 				timeoutMs: 10_000,
 				maxTokens: 200,
+				thinkingLevel: "off",
 			}).then((result) => {
 				resultCode = "completed";
 				tokens = result.usage;

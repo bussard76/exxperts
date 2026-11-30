@@ -87,6 +87,9 @@ async function run(home: string, port: number, failure: boolean, fixture?: Await
  } else {
   if (result.code !== 0) process.stderr.write(output);
   assert.equal(result.code, 0);
+  const timing = output.match(/fake completion to visible hint: [0-9.]+ ms/);
+  assert.ok(timing, "instrumented delivery timing is reported");
+  console.log(timing[0]);
   assert.ok(ready && cleaned, "child reached readiness and completed cleanup");
   assert.ok(browserGroups.size > 0 && [...browserGroups.values()].every(Boolean), "browser processes were reaped by the child");
   assert.ok([...ownedProcesses.values()].some((entry) => entry.watchdog), "the fixture watchdog was observed");

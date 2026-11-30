@@ -41,6 +41,8 @@ A row without a model of its own reads **Default ·** and the model's name, and 
 
 A room never switches models on its own. If a row's model can no longer run (its provider signed out, or the model was removed), the row shows it struck through and the room waits: nothing runs on another model in its place. A new conversation, a scheduled run, Remember, Memorize, Review and the room's other memory work are refused with a sentence that names the model, its provider and the way out: sign in again in **Settings, AI setup**, or pick another model on the row. The same holds for a row that follows a default that can no longer run. So a work room on a company gateway never quietly continues on a personal subscription. Only on a first run, before any default is set, does the first signed-in provider's model serve, and it then becomes the default.
 
+After an answer, suggested next prompts use a separate call on the same provider: GPT-6 Luna for ChatGPT Plus/Pro, Claude Haiku 5.5 for Claude sign-in or Claude API key, and the provider's configured Memorize model for other providers and gateways. Thinking is off for this call. If that model or its provider authentication is unavailable, suggestions do not appear. The Conversation and Memory rows keep their chosen models.
+
 ### Switching the open conversation
 
 A conversation keeps the model it started on until you pick another under the message box (on a phone, under the room's name at the top). Click the model's name, then the name again in the panel, and pick another model. **Choose another model** in the chat opens the same panel.
