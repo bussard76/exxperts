@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
+import type { AddressInfo } from "node:net";
 import { chromium } from "playwright";
 import { SMOKE_AUTH_TOKEN, putRunWithoutAsking } from "./smoke-server-process.js";
-import { AFTER_TOOL_TEXT, assert, baseUrl, createRoom, DRIP_EVERY_MS, DRIP_MARKER, endFailingCase, FAILING_MARKER, FAST_ANSWER_CHUNKS, type Frame, type GatewayRequest, gatewayRequests as allGatewayRequests, setSuggestionResponse, getStatus, getThread, putThread, QUIET_MARKER, reportDetachedFailure, requestJson, SILENT_TOOL_MARKER, SILENT_TOOL_SECONDS, SLOW_ANSWER_CHUNKS, SLOW_MARKER, startDetachedServer, stopDetachedServer, tempHome, waitDetached, waitUntil, WsHarness } from "./persistent-room-detached-turn-setup.js";
+import { AFTER_TOOL_TEXT, assert, baseUrl, createRoom, DRIP_EVERY_MS, DRIP_MARKER, endFailingCase, FAILING_MARKER, FAST_ANSWER_CHUNKS, type Frame, type GatewayRequest, gateway, gatewayRequests as allGatewayRequests, setSuggestionResponse, getStatus, getThread, putThread, QUIET_MARKER, reportDetachedFailure, requestJson, SILENT_TOOL_MARKER, SILENT_TOOL_SECONDS, SLOW_ANSWER_CHUNKS, SLOW_MARKER, startDetachedServer, stopDetachedServer, tempHome, waitDetached, waitUntil, WsHarness } from "./persistent-room-detached-turn-setup.js";
 
 // The limits of a turn that runs while nobody is in the room
 // (room-live-sessions.ts), on the detached-turn rig with both windows
@@ -74,6 +75,24 @@ async function settled(roomId: string, conversationId: string, label: string, op
 }
 
 const chatRequests = () => allGatewayRequests.filter((request) => !request.suggestion);
+const suggestionRequests = () => allGatewayRequests.filter((request) => request.suggestion);
+
+// Opt-in negative controls use the ordinary fake gateway's HTTP entry point.
+// A classified suggestion must leave the independent chat observation unchanged.
+async function injectSuggestionRequest(window: "reopen" | "return"): Promise<void> {
+	if (process.env.T24_AWAY_SUGGESTION_CONTROL !== window) return;
+	const from = allGatewayRequests.length;
+	const chatsBefore = chatRequests().length;
+	const response = await fetch(`http://127.0.0.1:${(gateway.address() as AddressInfo).port}/v1/chat/completions`, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ model: "room-model", stream: true, max_tokens: 200, messages: [{ role: "user", content: "Generate next prompt suggestions for a fictional conversation." }] }),
+	});
+	await response.text();
+	const injected = allGatewayRequests.slice(from);
+	assert(response.ok && injected.length === 1 && injected[0].suggestion === true && chatRequests().length === chatsBefore, `${window}: the negative control records one suggestion and no chat request`);
+	console.log(`negative control ${window}: injected one suggestion request without a chat request`);
+}
 
 const played = (tag: string, afterTool = false): GatewayRequest | undefined => chatRequests().find((row) => row.played === tag && row.afterTool === afterTool);
 const slowRequestAfter = (from: number): GatewayRequest | undefined => chatRequests().slice(from).find((row) => row.slow);
@@ -153,13 +172,16 @@ try {
 		await waitDetached(queued.roomId, "queued");
 		const { reason, items } = await settled(queued.roomId, queued.conversationId, "queued");
 		const callsAfterStop = chatRequests().length;
+		const suggestionsAfterStop = suggestionRequests().length;
 		assert(reason === "failed" && awayLines(items).length === 1 && awayLines(items)[0].failure === "away-no-progress", `the turn is stopped by the silence window, got ${reason}, ${JSON.stringify(items)}`);
 		assert(!items.some((item) => item.kind === "user" && item.text === message.text), `the queued message is not in the conversation, got ${JSON.stringify(items)}`);
 		const reopened = await WsHarness.connect(queued.roomId, queued.conversationId);
 		const ready = reopened.frames[await reopened.waitFor((frame) => frame.type === "ready", "queued: the room opens again")];
 		assert(JSON.stringify(ready?.held) === JSON.stringify([message]), `the room lists the queued message as held, got ${JSON.stringify(ready?.held)}`);
+		await injectSuggestionRequest("reopen");
 		const status = await getStatus(queued.roomId);
 		assert(status.activeThread?.inFlight !== true && chatRequests().length === callsAfterStop, `opening the room sends nothing by itself, got in flight ${status.activeThread?.inFlight}, ${chatRequests().length - callsAfterStop} new model calls`);
+		assert(suggestionRequests().length === suggestionsAfterStop, `opening the room sends no new suggestion request, got ${suggestionRequests().length - suggestionsAfterStop}`);
 		reopened.close();
 		await settled(queued.roomId, queued.conversationId, "queued, closed again");
 		console.log("ok 1c a message queued for an answer an away limit stops is held, and nothing sends it");
@@ -415,6 +437,7 @@ try {
 			{
 				const left = await heldRoom("Away Left Room", awayThread, { slowClose: true });
 				const requestsBefore = chatRequests().length;
+				const suggestionsBefore = suggestionRequests().length;
 				const promptsBefore = promptsSent.length;
 				await pressTryAgain();
 				await page.getByRole("button", { name: "Rooms", exact: true }).click();
@@ -425,7 +448,9 @@ try {
 				await newest().waitFor({ timeout: 15_000 });
 				await composer.fill("Nothing went by itself.");
 				await page.locator('.send-btn:enabled[title="Send"]').first().waitFor({ timeout: 15_000 });
+				await injectSuggestionRequest("return");
 				assert((await shownLine()).buttons === "Try again" && promptsSent.length === promptsBefore && (await getStatus(left.roomId)).activeThread?.inFlight !== true && chatRequests().length === requestsBefore, `the press did not outlive the visit, got ${JSON.stringify(promptsSent.slice(promptsBefore))}`);
+				assert(suggestionRequests().length === suggestionsBefore, `returning to the room sends no new suggestion request, got ${suggestionRequests().length - suggestionsBefore}`);
 				console.log("ok 10 a press still waiting ends when the person leaves the room");
 			}
 
