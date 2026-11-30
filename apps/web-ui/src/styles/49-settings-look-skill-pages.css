@@ -418,6 +418,7 @@
 	line-height: 18px;
 }
 .settings-dialog.settings-look-next .skill-write-id-hint code {
+	line-height: 0;
 	font-family: var(--exx-font-mono);
 	font-size: 12px;
 }
