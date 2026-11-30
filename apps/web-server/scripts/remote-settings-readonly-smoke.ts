@@ -8,6 +8,7 @@
 // never fail closed on the computer itself.
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,9 +33,12 @@ function assert(condition: unknown, message: string): asserts condition {
 const agentDir = path.join(tempHome, ".exxperts", "agent");
 fs.mkdirSync(agentDir, { recursive: true, mode: 0o700 });
 fs.writeFileSync(path.join(agentDir, "auth.json"), JSON.stringify({ "openai-codex": { type: "api_key", key: "sk-smoke" } }), { mode: 0o600 });
-// One added web connector whose last check found no address there, so on
-// the computer its row offers Change address; port 9 is closed, nothing is reached.
-fs.writeFileSync(path.join(agentDir, "mcp.json"), JSON.stringify({ mcpServers: { "readonly-notes": { url: "http://127.0.0.1:9/mcp", displayName: "Readonly notes" } } }));
+// Keep the background check consistent with the seeded 404 through the real
+// local connector request and check persistence path.
+const notFound = http.createServer((_req, res) => res.writeHead(404).end());
+await new Promise<void>((resolve) => notFound.listen(0, "127.0.0.1", resolve));
+const connectorPort = (notFound.address() as { port: number }).port;
+fs.writeFileSync(path.join(agentDir, "mcp.json"), JSON.stringify({ mcpServers: { "readonly-notes": { url: `http://127.0.0.1:${connectorPort}/mcp`, displayName: "Readonly notes" } } }));
 fs.writeFileSync(path.join(agentDir, "mcp-connector-checks.json"), JSON.stringify({ schemaVersion: 1, checks: { "readonly-notes": { at: Date.now(), ok: false, httpStatus: 404, error: "HTTP 404" } } }));
 
 let server: ChildProcessWithoutNullStreams | null = null;
@@ -215,5 +219,6 @@ try {
 	console.log("remote-settings-readonly smoke: ok");
 } finally {
 	await stopSmokeServer(server);
+	await new Promise<void>((resolve, reject) => notFound.close((error) => error ? reject(error) : resolve()));
 	fs.rmSync(tempHome, { recursive: true, force: true });
 }
