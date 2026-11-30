@@ -15,17 +15,23 @@ function assert(condition: unknown, message: string): asserts condition {
 
 assert(fs.existsSync(chromium.executablePath()), "Chromium is required for this regression");
 
-function observeReady() {
-	const property = Object.getOwnPropertyDescriptor(WebSocket.prototype, "onmessage")!;
+const readyGate = `(() => {
+	const property = Object.getOwnPropertyDescriptor(WebSocket.prototype, "onmessage");
 	Object.defineProperty(WebSocket.prototype, "onmessage", { ...property, set(handler) {
-		if (typeof handler !== "function") return property.set!.call(this, handler);
-		property.set!.call(this, function(this: WebSocket, event: MessageEvent) {
-			handler.call(this, event);
+		if (typeof handler !== "function") return property.set.call(this, handler);
+		if (new URL(this.url).searchParams.get("persistentAgentId") === window.holdReadyRoom) window.currentRoomSocket = this;
+		property.set.call(this, function(event) {
 			const frame = JSON.parse(String(event.data));
-			if (frame.type === "ready") (window as any).lastReadyRoom = frame.persistentAgentId;
+			const deliver = () => {
+				handler.call(this, event);
+				if (frame.type === "ready") window.lastReadyRoom = frame.persistentAgentId;
+			};
+			if (frame.type === "ready" && frame.persistentAgentId === window.holdReadyRoom) {
+				if (this === window.currentRoomSocket) { window.heldReady = deliver; window.heldSocket = this; window.heldFrame = frame; }
+			} else deliver();
 		});
 	} });
-}
+})();`;
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const webServerDir = path.resolve(scriptDir, "..");
@@ -86,32 +92,11 @@ try {
 		for (const scenario of ["failure-first", "ready-first", "reconnect"] as const) {
 		const readyFirst = scenario === "ready-first";
 		const page = await browser.newPage();
-		await page.addInitScript(observeReady);
+		await page.addInitScript({ content: readyGate });
+		await page.addInitScript((id) => { (window as any).holdReadyRoom = id; }, room);
 		let releaseFailure: (() => void) | undefined;
 		let failureRequested!: () => void;
 		const failureHeld = new Promise<void>((resolve) => { failureRequested = resolve; });
-		let releaseReady: (() => void) | undefined, releaseReplacement: (() => void) | undefined, closeFirst: (() => void) | undefined;
-		let readyReceived!: () => void, replacementReceived!: () => void;
-		const readyHeld = new Promise<void>((resolve) => { readyReceived = resolve; });
-		const replacementHeld = new Promise<void>((resolve) => { replacementReceived = resolve; });
-		await page.routeWebSocket(/\/ws\?/, (socket) => {
-			const upstream = socket.connectToServer();
-			socket.onMessage((message) => upstream.send(message));
-			upstream.onMessage((message) => {
-				const frame = JSON.parse(String(message));
-				if (frame.type === "ready" && frame.persistentAgentId === room) {
-					if (shared) assert(Array.isArray(frame.items) && Array.isArray(frame.pendingTransfers), "shared ready carries its conversation payload");
-					if (!releaseReady) {
-						releaseReady = () => socket.send(message);
-						closeFirst = () => { void socket.close(); };
-						readyReceived();
-					} else {
-						releaseReplacement = () => socket.send(message);
-						replacementReceived();
-					}
-				} else socket.send(message);
-			});
-		});
 		let requests = 0;
 		await page.route("**/api/persistent-agents/**/workspace-files?**", async (route) => {
 			requests++;
@@ -129,14 +114,15 @@ try {
 		await page.locator(".persistent-agent-card").filter({ hasText: "Api Room" }).getByRole("button", { name: /^(Enter|Resume)$/ }).click();
 		await failureHeld;
 		if (!readyFirst) await page.getByText("Invented box failure").waitFor({ timeout: 15000 });
-		await Promise.race([readyHeld, new Promise<never>((_, reject) => setTimeout(() => reject(new Error("room ready was not received")), 15000))]);
+		await page.waitForFunction(() => typeof (window as any).heldReady === "function" && (window as any).heldSocket === (window as any).currentRoomSocket);
+		if (shared) assert(await page.evaluate(() => Array.isArray((window as any).heldFrame.items) && Array.isArray((window as any).heldFrame.pendingTransfers)), "shared ready carries its conversation payload");
 		if (scenario === "reconnect") {
-			closeFirst!();
-			await Promise.race([replacementHeld, new Promise<never>((_, reject) => setTimeout(() => reject(new Error("replacement ready was not received")), 30000))]);
-			try { releaseReady!(); } catch { /* The replaced socket may already be closed. */ }
+			await page.evaluate(() => { (window as any).oldReady = (window as any).heldReady; (window as any).oldSocket = (window as any).heldSocket; (window as any).heldReady = null; (window as any).oldSocket.close(); });
+			await page.waitForFunction(() => typeof (window as any).heldReady === "function" && (window as any).heldSocket !== (window as any).oldSocket, undefined, { timeout: 30000 });
+			await page.evaluate(() => (window as any).oldReady());
 			assert(requests === 1, "replacement socket has not authorized recovery before its ready");
-			releaseReplacement!();
-		} else releaseReady!();
+		}
+		await page.evaluate(() => { (window as any).holdReadyRoom = null; (window as any).heldReady(); });
 		if (readyFirst) {
 			await page.waitForFunction((id) => (window as any).lastReadyRoom === id, room);
 			releaseFailure!();
@@ -153,27 +139,19 @@ try {
 		assert(secondFolder.ok, "configure second invented room");
 		const oldWindow = await browser.newPage();
 		const currentWindow = await browser.newPage();
-		await currentWindow.addInitScript(observeReady);
-		let oldFrame: string | Buffer | undefined, currentFrame: string | Buffer | undefined;
-		let currentSocket: { send(message: string | Buffer): void } | undefined;
-		let gotOld!: () => void, gotCurrent!: () => void;
+		await oldWindow.addInitScript({ content: readyGate });
+		await currentWindow.addInitScript({ content: readyGate });
+		await currentWindow.addInitScript((id) => { (window as any).holdReadyRoom = id; }, secondRoom);
+		let oldFrame: string | Buffer | undefined;
+		let oldSocket: { send(message: string | Buffer): void } | undefined;
+		let gotOld!: () => void;
 		const oldHeld = new Promise<void>((resolve) => { gotOld = resolve; });
-		const currentHeld = new Promise<void>((resolve) => { gotCurrent = resolve; });
 		await oldWindow.routeWebSocket(/\/ws\?/, (socket) => {
 			const upstream = socket.connectToServer();
 			socket.onMessage((message) => upstream.send(message));
 			upstream.onMessage((message) => {
 				const frame = JSON.parse(String(message));
-				if (frame.type === "ready" && frame.persistentAgentId === room) { oldFrame = message; gotOld(); }
-				else socket.send(message);
-			});
-		});
-		await currentWindow.routeWebSocket(/\/ws\?/, (socket) => {
-			const upstream = socket.connectToServer();
-			socket.onMessage((message) => upstream.send(message));
-			upstream.onMessage((message) => {
-				const frame = JSON.parse(String(message));
-				if (frame.type === "ready" && frame.persistentAgentId === secondRoom) { currentFrame = message; currentSocket = socket; gotCurrent(); }
+				if (frame.type === "ready" && frame.persistentAgentId === room) { oldFrame = message; oldSocket = socket; gotOld(); }
 				else socket.send(message);
 			});
 		});
@@ -192,11 +170,12 @@ try {
 		await oldWindow.locator(".persistent-agent-card").filter({ hasText: "Api Room" }).getByRole("button", { name: /^(Enter|Resume)$/ }).click();
 		await currentWindow.locator(".persistent-agent-card").filter({ hasText: "Second Room" }).getByRole("button", { name: /^(Enter|Resume)$/ }).click();
 		await currentWindow.getByText("Invented box failure").waitFor({ timeout: 15000 });
-		await Promise.race([Promise.all([oldHeld, currentHeld]), new Promise<never>((_, reject) => setTimeout(() => reject(new Error("both room ready frames were not received")), 15000))]);
-		currentSocket!.send(oldFrame!);
-		await currentWindow.waitForFunction((id) => (window as any).lastReadyRoom === id, room);
+		await Promise.race([oldHeld, new Promise<never>((_, reject) => setTimeout(() => reject(new Error("old room ready was not received")), 15000))]);
+		await currentWindow.waitForFunction(() => typeof (window as any).heldReady === "function");
+		oldSocket!.send(oldFrame!);
+		await oldWindow.waitForFunction((id) => (window as any).lastReadyRoom === id, room);
 		assert(currentRequests === 1, "another window's ready cannot recover the current room");
-		currentSocket!.send(currentFrame!);
+		await currentWindow.evaluate(() => { (window as any).holdReadyRoom = null; (window as any).heldReady(); });
 		await currentWindow.getByRole("button", { name: "invented.txt" }).waitFor({ timeout: 10000 });
 		assert(Number(currentRequests) === 2, "current room ready recovers once");
 		await oldWindow.close();
