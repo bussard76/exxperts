@@ -15,6 +15,18 @@ function assert(condition: unknown, message: string): asserts condition {
 
 assert(fs.existsSync(chromium.executablePath()), "Chromium is required for this regression");
 
+function observeReady() {
+	const property = Object.getOwnPropertyDescriptor(WebSocket.prototype, "onmessage")!;
+	Object.defineProperty(WebSocket.prototype, "onmessage", { ...property, set(handler) {
+		if (typeof handler !== "function") return property.set!.call(this, handler);
+		property.set!.call(this, function(this: WebSocket, event: MessageEvent) {
+			handler.call(this, event);
+			const frame = JSON.parse(String(event.data));
+			if (frame.type === "ready") (window as any).lastReadyRoom = frame.persistentAgentId;
+		});
+	} });
+}
+
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const webServerDir = path.resolve(scriptDir, "..");
 const repoRoot = path.resolve(webServerDir, "..", "..");
@@ -74,6 +86,7 @@ try {
 		for (const scenario of ["failure-first", "ready-first", "reconnect"] as const) {
 		const readyFirst = scenario === "ready-first";
 		const page = await browser.newPage();
+		await page.addInitScript(observeReady);
 		let releaseFailure: (() => void) | undefined;
 		let failureRequested!: () => void;
 		const failureHeld = new Promise<void>((resolve) => { failureRequested = resolve; });
@@ -120,17 +133,74 @@ try {
 		if (scenario === "reconnect") {
 			closeFirst!();
 			await Promise.race([replacementHeld, new Promise<never>((_, reject) => setTimeout(() => reject(new Error("replacement ready was not received")), 30000))]);
+			try { releaseReady!(); } catch { /* The replaced socket may already be closed. */ }
 			assert(requests === 1, "replacement socket has not authorized recovery before its ready");
 			releaseReplacement!();
 		} else releaseReady!();
 		if (readyFirst) {
-			await page.waitForFunction(() => document.querySelector(".composer-box textarea") !== null);
+			await page.waitForFunction((id) => (window as any).lastReadyRoom === id, room);
 			releaseFailure!();
 		}
 		await page.getByRole("button", { name: "invented.txt" }).waitFor({ timeout: 10000 });
 		assert(requests === 2, `one recovery expected, got ${requests} requests`);
 		await page.close();
 		}
+		const secondResponse = await authedFetch(`${baseUrl}/api/persistent-agents`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ displayName: "Second Room", userName: "Synthetic User" }) });
+		const second = await secondResponse.json() as { agent?: { agentId?: string } };
+		assert(secondResponse.ok && second.agent?.agentId, "create second invented room");
+		const secondRoom = second.agent.agentId;
+		const secondFolder = await authedFetch(`${baseUrl}/api/persistent-agents/${secondRoom}/workspace-default`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ root: folder, mode: "read-only" }) });
+		assert(secondFolder.ok, "configure second invented room");
+		const oldWindow = await browser.newPage();
+		const currentWindow = await browser.newPage();
+		await currentWindow.addInitScript(observeReady);
+		let oldFrame: string | Buffer | undefined, currentFrame: string | Buffer | undefined;
+		let currentSocket: { send(message: string | Buffer): void } | undefined;
+		let gotOld!: () => void, gotCurrent!: () => void;
+		const oldHeld = new Promise<void>((resolve) => { gotOld = resolve; });
+		const currentHeld = new Promise<void>((resolve) => { gotCurrent = resolve; });
+		await oldWindow.routeWebSocket(/\/ws\?/, (socket) => {
+			const upstream = socket.connectToServer();
+			socket.onMessage((message) => upstream.send(message));
+			upstream.onMessage((message) => {
+				const frame = JSON.parse(String(message));
+				if (frame.type === "ready" && frame.persistentAgentId === room) { oldFrame = message; gotOld(); }
+				else socket.send(message);
+			});
+		});
+		await currentWindow.routeWebSocket(/\/ws\?/, (socket) => {
+			const upstream = socket.connectToServer();
+			socket.onMessage((message) => upstream.send(message));
+			upstream.onMessage((message) => {
+				const frame = JSON.parse(String(message));
+				if (frame.type === "ready" && frame.persistentAgentId === secondRoom) { currentFrame = message; currentSocket = socket; gotCurrent(); }
+				else socket.send(message);
+			});
+		});
+		let currentRequests = 0;
+		for (const page of [oldWindow, currentWindow]) {
+			await page.route("**/api/persistent-agents/**/workspace-files?**", async (route) => {
+				const url = new URL(route.request().url());
+				const agentId = decodeURIComponent(url.pathname.split("/")[3]);
+				if (agentId === secondRoom && ++currentRequests === 1) return void await route.fulfill({ status: 503, json: { code: "box_failed", error: "Invented box failure" } });
+				await route.fulfill({ status: 200, json: { agentId, conversationId: url.searchParams.get("conversationId"), root: { displayLabel: "Invented folder", basename: "invented" }, path: "", entries: [{ name: "invented.txt", relativePath: "invented.txt", kind: "file", bytes: 1, modifiedAt: "2026-01-01T00:00:00.000Z", extension: ".txt" }] } });
+			});
+			await page.goto(`${baseUrl}/auth/session?token=${SMOKE_AUTH_TOKEN}`);
+			await page.waitForLoadState("networkidle");
+			if (await page.locator(".whats-new-close").count()) await page.locator(".whats-new-close").click();
+		}
+		await oldWindow.locator(".persistent-agent-card").filter({ hasText: "Api Room" }).getByRole("button", { name: /^(Enter|Resume)$/ }).click();
+		await currentWindow.locator(".persistent-agent-card").filter({ hasText: "Second Room" }).getByRole("button", { name: /^(Enter|Resume)$/ }).click();
+		await currentWindow.getByText("Invented box failure").waitFor({ timeout: 15000 });
+		await Promise.race([Promise.all([oldHeld, currentHeld]), new Promise<never>((_, reject) => setTimeout(() => reject(new Error("both room ready frames were not received")), 15000))]);
+		currentSocket!.send(oldFrame!);
+		await currentWindow.waitForFunction((id) => (window as any).lastReadyRoom === id, room);
+		assert(currentRequests === 1, "another window's ready cannot recover the current room");
+		currentSocket!.send(currentFrame!);
+		await currentWindow.getByRole("button", { name: "invented.txt" }).waitFor({ timeout: 10000 });
+		assert(Number(currentRequests) === 2, "current room ready recovers once");
+		await oldWindow.close();
+		await currentWindow.close();
 		console.log("workspace readiness recovery smoke passed");
 	} finally { await browser.close(); }
 } catch (error) {
