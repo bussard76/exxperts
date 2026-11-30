@@ -40,6 +40,7 @@ try {
 		if (failNext) { failNext = false; return void await route.fulfill({ status: 503, json: { code: "box_failed", error: "Invented box failure" } }); }
 		const url = new URL(route.request().url()), selected = url.searchParams.get("path") ?? "", room = url.pathname.split("/")[3], thread = url.searchParams.get("conversationId")!;
 		if (slow) { markRequested?.(); await new Promise<void>((resolve) => { releaseResponse = resolve; }); }
+		if (thread === "old-thread") return void await route.fulfill({ status: 503, json: { code: "box_failed", error: "Old thread failed" } });
 		const item = (name: string, kind: "file" | "directory", relativePath: string) => ({ name, relativePath, kind, bytes: kind === "file" ? 8 : null, modifiedAt: "2026-01-01T00:00:00.000Z", extension: kind === "file" ? ".txt" : "" });
 		const entries = noRoot || empty ? [] : thread === "old-thread" || thread === "new-thread" ? [item(`${thread}.txt`, "file", `${thread}.txt`)] : selected ? [item("entry.txt", "file", invalidEntry ? "../entry.txt" : "notes/entry.txt")] : [item("notes", "directory", "notes"), item("invented.txt", "file", "invented.txt"), item("lesson 1: draft.txt", "file", "lesson 1: draft.txt"), ...(refreshed ? [item("fresh.txt", "file", "fresh.txt")] : [])];
 		await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ agentId: wrongIdentity ? "wrong-room" : room, conversationId: thread, root: noRoot ? null : { displayLabel: "Invented folder", basename: "invented" }, path: selected, entries }) });
@@ -105,7 +106,8 @@ try {
 	await page.getByRole("button", { name: "new-thread.txt" }).waitFor({ timeout: 10000 });
 	releaseResponse?.();
 	await oldThreadResponse;
-	assert.equal(await page.getByRole("button", { name: "old-thread.txt" }).count(), 0, "old thread response cannot replace current entries");
+	await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+	assert.equal(await page.getByText("Old thread failed").count(), 0, "old thread failure cannot replace current entries");
 	await page.getByRole("button", { name: "new-thread.txt" }).waitFor({ timeout: 10000 });
 	for (const item of [{ status: 403, code: "workspace_read_forbidden" }, { status: 503, code: "box_failed" }]) {
 		await page.evaluate(() => (window as any).setWorkspaceReady(false));
