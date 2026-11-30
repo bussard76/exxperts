@@ -92,6 +92,8 @@ export const RESTART_HOLDERS: RestartHolder[] = [
 	{ holder: "room-routes.ts:openFolderWindows", fate: "ends by design", told: "The stop closes every folder window still open, and its request ends without a folder. A pick is saved only after its window answers, so nothing chosen is lost, and the person presses Choose folder again." },
 	{ holder: "room-session-end.ts:endsUnderWay", fate: "ends by design", told: "Nothing to tell: it names the ends of sessions in this process, which a restart ends with everything they held, the provider's connection included." },
 	{ holder: "room-socket.ts:constitutionUpgradeOnOpenSaidFor", fate: "rebuilt at start", why: "A once-per-process log line, said again once." },
+	{ holder: "room-socket.ts:suggestionRuns", fate: "ends by design", told: "An in-flight suggestion request ends with the process; suggestions are not persisted or replayed when the page reconnects." },
+	{ holder: "room-socket.ts:suggestionVersions", fate: "ends by design", told: "The current answer’s suggestion identity ends with the live connection and process; a later answer creates a new identity." },
 	{ holder: "searxng-setup.ts:current", fate: "ends by design", told: "A web search setup in flight stops; its status reads idle, and the person starts it again." },
 	{ holder: "searxng-setup.ts:last", fate: "ends by design", told: "The last setup's status reads idle again, and a probe of the saved address says whether it runs." },
 	{ holder: "server-hooks.ts:registered", fate: "rebuilt at start", why: "An edition's entry file fills it before the server loads." },
