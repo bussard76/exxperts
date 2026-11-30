@@ -409,7 +409,7 @@ try {
 			const deadline = Date.now() + 30_000;
 			while ((await page.locator(".messages").getByText(answerText).count()) === 0) {
 				if (Date.now() > deadline) throw new Error(`timed out waiting for "${answerText}": ${(await page.locator(".messages").innerText()).replace(/\s+/g, " ").slice(-500)} | calls ${calls.length}`);
-				const yes = page.locator(".messages").getByRole("button", { name: /^(Allow|Yes|Approve)\b/ });
+				const yes = page.locator(".messages, .ask-panel").getByRole("button", { name: /^(?:(Allow|Yes|Approve)\b|Run once)/ });
 				if (await yes.count()) await yes.first().click().catch(() => {});
 				await page.waitForTimeout(150);
 			}
