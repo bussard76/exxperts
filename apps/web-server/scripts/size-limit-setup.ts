@@ -66,6 +66,7 @@ function textOf(message: any): string {
 /** The endpoint, and what a scene sets while it runs. */
 export class SizeLimitGateway {
 	readonly requests: RecordedRequest[] = [];
+	readonly suggestionRequests: RecordedRequest[] = [];
 	limitBytes: number | undefined;
 	refusal: { status: number; body: unknown } = REQUEST_TOO_LARGE;
 	/** Refuses the next so many chat requests, whatever their size. */
@@ -101,6 +102,16 @@ export class SizeLimitGateway {
 			const body = JSON.parse(raw.toString("utf8"));
 			const messages: any[] = body.messages;
 			const tools: string[] = (body.tools ?? []).map((tool: any) => tool?.function?.name);
+			const suggestion = messages.some((message) => (message.role === "system" || message.role === "developer") && textOf(message).includes("Generate next prompt suggestions"));
+			if (suggestion) {
+				this.suggestionRequests.push({ bytes: raw.length, pictures: 0, summary: false, refused: false, key: req.headers.authorization });
+				const base = { id: "cmpl_suggestion", object: "chat.completion.chunk", created: 1, model: body.model };
+				res.writeHead(200, { "content-type": "text/event-stream" });
+				res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: { content: '["Ask another question"]' }, finish_reason: null }] })}\n\n`);
+				res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 150, completion_tokens: 30, total_tokens: 180 } })}\n\n`);
+				res.end("data: [DONE]\n\n");
+				return;
+			}
 			const summary = tools.length === 0;
 			const pictures = messages.flatMap((message) => (Array.isArray(message.content) ? message.content : [])).filter((part: any) => part?.type === "image_url").length;
 			const counted = !summary && this.refuseChats > 0;
