@@ -45,13 +45,12 @@ const tempHome = path.join(tempRoot, "home");
 const agentsRoot = path.join(tempHome, ".exxperts", "app", "personalized-agents");
 const agentDir = path.join(tempHome, ".exxperts", "agent");
 const appDir = path.join(tempHome, ".exxperts", "app");
-for (const dir of [agentsRoot, agentDir]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-
-const folder = fs.mkdtempSync(path.join(os.homedir(), "exxperts-workspace-ready-"));
+const folder = path.join(tempHome, "Projects", "demo");
 let server: ChildProcessWithoutNullStreams | undefined;
 const serverOutput: string[] = [];
 
 try {
+	for (const dir of [agentsRoot, agentDir, folder]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 	// One signed-in synthetic provider; nothing here sends a message to it.
 	fs.writeFileSync(path.join(agentDir, "models.json"), JSON.stringify({
 		providers: {
@@ -188,5 +187,4 @@ try {
 } finally {
 	await stopSmokeServer(server);
 	fs.rmSync(tempRoot, { recursive: true, force: true });
-	fs.rmSync(folder, { recursive: true, force: true });
 }
