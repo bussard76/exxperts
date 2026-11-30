@@ -266,11 +266,11 @@
 	display: block;
 	grid-column: 2;
 	grid-row: 1 / span 2;
-	width: 92px;
+	width: 94px;
 }
 @media (hover: none) {
 	.settings-dialog.settings-look-next .skill-table-update-slot.has-update {
-		width: 104px;
+		width: 106px;
 	}
 }
 .settings-dialog.settings-look-next .skill-table-chevron {

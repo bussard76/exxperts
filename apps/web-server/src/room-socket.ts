@@ -222,7 +222,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { readAppVersion } from "./whats-new.js";
 import { persistentAgentInstallationSection } from "./persistent-agent-constitution.js";
-import { answersFor, askedByOf, askerOf, type Asker, authorOfPerson, createRoomSocket, itemsShownTo, DETACHED_TURN_LIMIT_MS, DETACHED_TURN_SILENCE_MS, detachedCookingRooms, type DetachedCookingTurnHandle, detachedCookingTurnHandles, OVERFLOW_RECOVERY_CEILING_MS, type PageFrame, pagePerson, type PersistentRoomLiveSession, persistentRoomLiveSessions, questionFor, REATTACH_REPLAY_CAP_BYTES, reattachBufferProbe, ROOM_HOST_ENDED, roomQuietSpell, SWITCH_WHILE_ANSWERING_MESSAGE, TEST_INTROSPECTION_ENABLED, roomHosts, type RoomHost, type RoomPage, type RoomPerson, type RoomSocket, type ScheduledAnswer, type ScheduledAsk, sendersFrame } from "./room-live-sessions.js";
+import { answersFor, askedByOf, askerOf, type Asker, authorOfPerson, createRoomSocket, itemsShownTo, DETACHED_TURN_LIMIT_MS, DETACHED_TURN_SILENCE_MS, detachedCookingRooms, type DetachedCookingTurnHandle, detachedCookingTurnHandles, OVERFLOW_RECOVERY_CEILING_MS, type PageFrame, pagePerson, type PersistentRoomLiveSession, persistentRoomLiveSessions, registerWorkspaceBox, questionFor, REATTACH_REPLAY_CAP_BYTES, reattachBufferProbe, ROOM_HOST_ENDED, roomQuietSpell, SWITCH_WHILE_ANSWERING_MESSAGE, TEST_INTROSPECTION_ENABLED, roomHosts, type RoomHost, type RoomPage, type RoomPerson, type RoomSocket, type ScheduledAnswer, type ScheduledAsk, sendersFrame } from "./room-live-sessions.js";
 import { app } from "./server-app.js";
 import { isLocalPromptDiagnosticsRequest, isPromptDiagnosticsEnabled, remoteRoomExposure } from "./request-checks.js";
 import { recordPersistentRoomPromptDiagnostics, safeDiagnosticIdPart } from "./room-prompt-diagnostics.js";
@@ -231,7 +231,7 @@ import { threadItemsCarryAssistantText } from "./room-thread-routes.js";
 import { assertPersistentAgentTurnCanBegin, keepRunningTurn, latestTurnKey, recentTurnKeys, rememberRemovedIds, removedIdsOf } from "./persistent-agent-turns.js";
 import { acceptAnswerCut, removeEditedAwayItems, takePendingTransfersForMessage } from "./persistent-agent-threads.js";
 import { type AwayLimit, awayLimitLine, cutAnswerPart, endsOnAwayLimitStop, declinedNoticeIdPrefix, failureLineId, isAnswerPartId, isEmptyCut, keyOfId, landTurnItems, ofTurn, type MessageAuthor, partialLineId, readMessageAuthor, readShownPrompt, readTurnKey, type ShownPrompt, type ThreadItem, withRunningMessages } from "./thread-items-by-id.js";
-import { requestGetsLocalPaths } from "./room-settings-routes.js";
+import { installWorkspaceFolderWait, requestGetsLocalPaths } from "./room-settings-routes.js";
 import { applyRoomEffortToSession, contextHealthForSession, getWebChatModelRegistry, initialContextHealthForSession, modelContextWindow, modelStatusPayload, recordConversationEffortChoice, roomEffortStatusPayload, roomModelRefusal, webChatModelLabel } from "./ai-models.js";
 import { CONSULT_TRIGGER_PROMPT, consultModelWindow, resolveConsultModel, resolvePersistentAgentBindModel, roomMemoryModelSelection } from "./ai-profile-models.js";
 import { resolveLibrarySkillManifest, skillLibraryFingerprint } from "./skills-library.js";
@@ -255,6 +255,8 @@ const thinkingSweepLab = (() => {
 		throw new Error("invalid thinking sweep lab configuration");
 	}
 })();
+
+installWorkspaceFolderWait(fileToolsWait);
 
 // Rooms that were written before the current constitution template keep the
 // words they were scaffolded with until something re-renders them, and the only
@@ -2205,6 +2207,8 @@ app.get("/ws", { websocket: true, exposeHeadRoute: false }, async (socket, req) 
 		sites: runningAnswerSites,
 		free: runningAnswerFree,
 	}) : null;
+	const releaseWorkspaceBox = roomBox ? registerWorkspaceBox(persistentAgentIdForSession, persistentConversationId, roomBox, liveSessionHandle) : () => {};
+	socket.on("close", releaseWorkspaceBox);
 	let windowsBox: WindowsRoomBox | null = null;
 	/** The box a bind gives the room's commands where protection is on: the Mac's, or Windows' where its check didn't say off (broken runs nothing). */
 	const commandBoxForBind = (): RoomBox | WindowsRoomBox | null => {

@@ -370,6 +370,9 @@
 .settings-dialog.settings-look-next .skill-review-outside::before {
 	margin-top: 5px;
 }
+.settings-dialog.settings-look-next .skill-review-outside .skill-outside-path {
+	line-height: 0;
+}
 .settings-dialog.settings-look-next .skill-review-outside > span {
 	flex: 1 1 0;
 	min-width: 0;
@@ -415,6 +418,7 @@
 	line-height: 18px;
 }
 .settings-dialog.settings-look-next .skill-write-id-hint code {
+	line-height: 0;
 	font-family: var(--exx-font-mono);
 	font-size: 12px;
 }

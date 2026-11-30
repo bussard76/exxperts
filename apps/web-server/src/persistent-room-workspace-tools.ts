@@ -14,7 +14,7 @@ import { IN_FLIGHT_TEMPORARY_MARK, roomFilesAreTheFolder } from "./room-files-fo
 import { PERSISTENT_ROOM_APP_SIBLING_GLOBS, PERSISTENT_ROOM_APP_STATE_SEGMENTS, PERSISTENT_ROOM_SECRET_FILENAME_TEMPLATES, PERSISTENT_ROOM_ZIP_OPENS_FILENAME_GLOBS } from "./persistent-room-workspace-policy.js";
 import { BeyondNotHeld, type ClosedKeys, closedRefusal, type DataRead, type FenceAccess, type FencedPath, type FenceRoot, fencePath, foldPart, globToRegExp, linkRefused, matchesGlob, normalizeSlashes, RoomFilesError, roomFence as fenceWith, type RoomFence, roomFilesFence, showPath } from "./room-files.js";
 import { BoundedPattern, oneSearchAtATime, SearchTooSlow } from "./room-files-search.js";
-import { BoxFiles, boxedCommandSinceStart, FILES_STOPPED_LINE, notEnoughSpace, READ_LIMIT_BYTES, type SearchMatch, tooLargeForTool } from "./room-box/box-files.js";
+import { BoxFiles, boxedCommandSinceStart, FILES_STOPPED_LINE, notEnoughSpace, READ_LIMIT_BYTES, type PreviewIdentity, type PreviewListedEntry, type SearchMatch, tooLargeForTool } from "./room-box/box-files.js";
 import { BoxFault } from "./room-box/box-process.js";
 import type { RoomBox } from "./room-box/box-session.js";
 import { readOnlyNextLine, type ReadOnlyNext } from "./room-box/card-text.js";
@@ -23,6 +23,11 @@ import type { AnswerFolders } from "./room-box/folder-question.js";
 import type { FolderWait } from "./room-box/windows/folder-wait.js";
 import { roomSkillFolders } from "./skills-executable.js";
 import { agentSkillsDir } from "./skills-store.js";
+
+/** Browser paths use the same rules for requests and returned entries. */
+export function validWorkspaceBrowserPath(value: string): boolean {
+	return !value.startsWith("~") && !value.includes("\0") && !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(value) && !(process.platform === "win32" && value.includes(":")) && !value.split("/").some((part) => !part || part.startsWith("."));
+}
 
 const DEFAULT_READ_MAX_BYTES = 50 * 1024;
 const DEFAULT_READ_MAX_LINES = 2000;
@@ -306,7 +311,7 @@ async function executeWorkspaceLs(policy: PersistentRoomCapabilityPolicy, input:
 
 type Listed = { name: string; kind: "file" | "dir" | "link" | "other"; deck?: boolean };
 
-function kindOf(entry: fs.Dirent): Listed["kind"] {
+function kindOf(entry: Pick<fs.Dirent, "isSymbolicLink" | "isDirectory" | "isFile">): Listed["kind"] {
 	if (entry.isSymbolicLink()) return "link";
 	if (entry.isDirectory()) return "dir";
 	return entry.isFile() ? "file" : "other";
@@ -1528,7 +1533,7 @@ const FILES_DISK_SHORT = "The server is short of disk space, so this room can't 
 const filesTooLarge = (shown: string): string => `${shown} would be over ${SHELF_READ_MAX_FILE_BYTES / (1024 * 1024)} MB, the most a file in this room's files can be.`;
 
 /** A file's bytes through an open that follows no link, with what the open saw. */
-async function openNoFollow(target: Pick<FencedPath, "real" | "shown">): Promise<{ bytes: Buffer; seen: fs.Stats }> {
+async function openNoFollow(target: Pick<FencedPath, "real" | "shown">, bounded?: { limit: number; signal?: AbortSignal }): Promise<{ bytes: Buffer; seen: fs.Stats }> {
 	let handle: fs.promises.FileHandle;
 	try {
 		handle = await fs.promises.open(target.real, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
@@ -1541,8 +1546,20 @@ async function openNoFollow(target: Pick<FencedPath, "real" | "shown">): Promise
 	try {
 		const seen = await handle.stat();
 		if (!seen.isFile()) throw new RoomFilesError("not_file", `${target.shown} is not a file.`);
-		if (seen.size > SHELF_READ_MAX_FILE_BYTES) throw new RoomFilesError("file_too_large", `${target.shown} is over ${SHELF_READ_MAX_FILE_BYTES / (1024 * 1024)} MB, so it can't be read here.`);
-		return { bytes: await handle.readFile(), seen };
+		const limit = bounded?.limit ?? SHELF_READ_MAX_FILE_BYTES;
+		if (seen.size > limit) throw new RoomFilesError("file_too_large", bounded ? `${target.shown} is over the file limit.` : `${target.shown} is over ${SHELF_READ_MAX_FILE_BYTES / (1024 * 1024)} MB, so it can't be read here.`);
+		if (!bounded) return { bytes: await handle.readFile(), seen };
+		const bytes = Buffer.alloc(seen.size);
+		let offset = 0;
+		while (offset < bytes.length) {
+			if (bounded.signal?.aborted) throw new RoomFilesError("aborted", "Reading stopped.");
+			const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+			if (!bytesRead) throw new RoomFilesError("file_changed", "File changed.");
+			offset += bytesRead;
+		}
+		const after = await handle.stat();
+		if (seen.dev !== after.dev || seen.ino !== after.ino || seen.size !== after.size || seen.mtimeMs !== after.mtimeMs || seen.ctimeMs !== after.ctimeMs) throw new RoomFilesError("file_changed", "File changed.");
+		return { bytes, seen };
 	} finally {
 		await handle.close();
 	}
@@ -1776,6 +1793,172 @@ function namedFolders(policy: PersistentRoomCapabilityPolicy, answer: AnswerFold
 	const room = policy.roots[0];
 	const listed = readAlsoAllowed(policy.agentId).folders;
 	return [...(room ? [room.realpath, room.path] : []), ...(answer?.over(listed) ?? listed).map((entry) => entry.path), ...roomSkillFolders(policy.agentId).map((skill) => skill.skillDir)];
+}
+
+/** A bounded browser snapshot through the room's current fence and owner. */
+export async function readWorkspaceForBrowser<T>(
+	policyNow: () => PersistentRoomCapabilityPolicy, raw: string, limit: number,
+	wait: FolderWait | undefined, binding: () => { box: RoomBox; current: () => boolean } | undefined,
+	signal: AbortSignal | undefined, use: (snapshot: { bytes: Buffer; real: string; recheck: () => Promise<void> }) => Promise<T>, statOnly = false,
+): Promise<T> {
+	const stopped = () => new RoomFilesError("aborted", "Reading stopped.");
+	const identity = (stat: fs.Stats): PreviewIdentity => ({ dev: stat.dev, ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs });
+	const same = (a: PreviewIdentity, b: PreviewIdentity) => a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
+	let folders = namedFolders(policyNow(), undefined);
+	for (;;) {
+		const holding = folders;
+		const held: Held | undefined = wait ? (folder) => holding.some((each) => wait.inside(folder, each)) : undefined;
+		const run = async (): Promise<{ more: string[] } | { value: T }> => {
+			if (signal?.aborted) throw stopped();
+			const policy = policyNow();
+			const names = namedFolders(policy, undefined);
+			if (held && !names.every(held)) return { more: names };
+			const selected = binding();
+			const check = () => { if (signal?.aborted) throw stopped(); policyNow(); if (selected && !selected.current()) throw new RoomFilesError("box_failed", FILES_STOPPED_LINE); };
+			check();
+			return inTheBox(selected?.box, async (box) => {
+				check();
+				const { fence, files } = callFence(policy, box, undefined, { held });
+				const target = guard(fence, raw, "read", files);
+				if (!target.root.room || !fence.room || target.root.path !== fence.room.path) throw new RoomFilesError("outside_workspace", "Outside this room's folder.");
+				if (!target.stat.isFile()) throw new RoomFilesError("not_file", "Not a file.");
+				if (target.stat.size > limit) throw new RoomFilesError("file_too_large", "File is too large.");
+				const rootSeen = identity(await fs.promises.lstat(fence.room.path));
+				const boxed = filesFor(target, files);
+				let bytes: Buffer, seen: PreviewIdentity;
+				if (boxed) {
+					const opened = await boxed.previewRead(target, raw, limit, statOnly, signal);
+					bytes = opened.bytes; seen = opened.identity;
+					if (!same(seen, identity(target.stat))) throw new RoomFilesError("file_changed", "File changed.");
+				} else if (fence.kind === "files") {
+					const opened = await openNoFollow(target, { limit, signal });
+					bytes = opened.bytes; seen = identity(opened.seen);
+					if (!same(seen, identity(target.stat))) throw new RoomFilesError("file_changed", "File changed.");
+				} else {
+					const handle = await openedFile(target, fs.constants.O_RDONLY, new RoomFilesError("not_readable", "File is unavailable."));
+					try {
+						const before = await handle.stat(); seen = identity(before);
+						if (!before.isFile() || !same(seen, identity(target.stat)) || before.size > limit) throw new RoomFilesError("file_changed", "File changed.");
+						bytes = Buffer.alloc(statOnly ? 0 : before.size);
+						let offset = 0;
+						while (offset < bytes.length) {
+							check();
+							const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+							if (!bytesRead) throw new RoomFilesError("file_changed", "File changed.");
+							offset += bytesRead;
+						}
+						if (!same(seen, identity(await handle.stat()))) throw new RoomFilesError("file_changed", "File changed.");
+					} finally { await handle.close(); }
+				}
+				const recheck = async () => {
+					check();
+					const fresh = callFence(policyNow(), box, undefined, { held });
+					let current: PersistentRoomWorkspaceToolGuardResult;
+					try { current = guard(fresh.fence, raw, "read", filesFor(target, fresh.files)); }
+					catch { throw new RoomFilesError("file_changed", "File changed."); }
+					const rootStat = fresh.fence.room ? await fs.promises.lstat(fresh.fence.room.path).catch(() => null) : null;
+					if (!rootStat || current.real !== target.real || current.root.path !== target.root.path || !same(rootSeen, identity(rootStat)) || !same(seen, identity(current.stat))) throw new RoomFilesError("file_changed", "File changed.");
+					if (boxed) {
+						check();
+						const again = await boxed.previewRead(current, raw, limit, true, signal).catch((error: unknown) => {
+							if (error instanceof RoomFilesError && ["path_not_found", "file_not_found", "link"].includes(error.code)) throw new RoomFilesError("file_changed", "File changed.");
+							throw error;
+						});
+						if (!same(seen, again.identity)) throw new RoomFilesError("file_changed", "File changed.");
+					}
+					check();
+				};
+				await recheck();
+				return { value: await use({ bytes, real: target.real, recheck }) };
+			});
+		};
+		const result = wait ? await wait.hold("file", holding, signal, run, stopped) : await run();
+		if ("value" in result) return result.value;
+		folders = [...new Set([...holding, ...result.more])];
+	}
+}
+
+/** The file browser's bounded view, through the same fence and folder hold as file tools. */
+export async function listWorkspaceForBrowser(
+	policyNow: () => PersistentRoomCapabilityPolicy,
+	raw: string,
+	wait: FolderWait | undefined,
+	binding: () => { box: RoomBox; current: () => boolean } | undefined,
+	signal?: AbortSignal,
+): Promise<Array<{ name: string; relativePath: string; kind: "file" | "directory"; bytes: number | null; modifiedAt: string; extension: string }>> {
+	const stopped = () => new RoomFilesError("aborted", "Listing stopped.");
+	const same = (a: PreviewIdentity, b: PreviewIdentity) => a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
+	const identity = (stat: fs.Stats): PreviewIdentity => ({ dev: stat.dev, ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs });
+	let folders = namedFolders(policyNow(), undefined);
+	for (;;) {
+		const holding = folders;
+		const held: Held | undefined = wait ? (folder) => holding.some((each) => wait.inside(folder, each)) : undefined;
+		const run = async (): Promise<{ more: string[] } | { entries: Array<{ name: string; relativePath: string; kind: "file" | "directory"; bytes: number | null; modifiedAt: string; extension: string }> }> => {
+			if (signal?.aborted) throw stopped();
+			const policy = policyNow();
+			const now = namedFolders(policy, undefined);
+			if (held && !now.every(held)) return { more: now };
+			const selected = binding();
+			const check = () => { if (signal?.aborted) throw stopped(); policyNow(); if (selected && !selected.current()) throw new RoomFilesError("box_failed", FILES_STOPPED_LINE); };
+			check();
+			return inTheBox(selected?.box, async (box) => {
+				check();
+				const { fence, files } = callFence(policy, box, undefined, { held });
+				const target = guard(fence, raw || ".", "list", files);
+				if (!target.root.room || !fence.room || target.root.path !== fence.room.path) throw new RoomFilesError("outside_workspace", "Outside this room's folder.");
+				if (!target.stat.isDirectory()) throw new RoomFilesError("not_directory", "Not a folder.");
+				const rootSeen = identity(await fs.promises.lstat(fence.room.path));
+				const actualFiles = filesFor(target, files);
+				const snapshot = async (): Promise<{ identity: PreviewIdentity; entries: PreviewListedEntry[] }> => {
+					if (actualFiles) return actualFiles.previewList(target, raw || ".", signal);
+					const handle = await fs.promises.open(target.real, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+					try {
+						const before = identity(await handle.stat());
+						const entries: PreviewListedEntry[] = [];
+						const directory = await fs.promises.opendir(target.real);
+						for await (const entry of directory) {
+							if (signal?.aborted) throw stopped();
+							if (entries.length >= 100_000) throw new RoomFilesError("file_too_large", "The folder is too large to list.");
+							const stat = await fs.promises.lstat(path.join(target.real, entry.name));
+							entries.push({ name: entry.name, kind: kindOf(stat), ...identity(stat) });
+						}
+						const after = identity(await handle.stat());
+						if (!same(before, after) || !same(after, identity(await fs.promises.lstat(target.real)))) throw new RoomFilesError("file_changed", "The folder changed while it was being listed.");
+						return { identity: after, entries };
+					} finally { await handle.close(); }
+				};
+				const first = await snapshot();
+				check();
+				const freshFence = callFence(policyNow(), box, undefined, { held }).fence;
+				const freshTarget = guard(freshFence, raw || ".", "list", actualFiles);
+				if (!freshFence.room || freshTarget.real !== target.real || freshTarget.root.path !== target.root.path || !same(rootSeen, identity(await fs.promises.lstat(freshFence.room.path)))) throw new RoomFilesError("file_changed", "The folder changed while it was being listed.");
+				const second = await snapshot();
+				const sort = (entries: PreviewListedEntry[]) => entries.sort((a, b) => a.name.localeCompare(b.name));
+				if (!same(first.identity, second.identity) || JSON.stringify(sort(first.entries)) !== JSON.stringify(sort(second.entries))) throw new RoomFilesError("file_changed", "The folder changed while it was being listed.");
+				check();
+				const finalFence = callFence(policyNow(), box, undefined, { held }).fence;
+				const finalTarget = guard(finalFence, raw || ".", "list", actualFiles);
+				if (!finalFence.room || finalTarget.real !== target.real || finalTarget.root.path !== target.root.path || !same(rootSeen, identity(await fs.promises.lstat(finalFence.room.path))) || !same(second.identity, identity(finalTarget.stat))) throw new RoomFilesError("file_changed", "The folder changed while it was being listed.");
+				const entries = second.entries.flatMap((entry) => {
+					if (typeof entry.name !== "string" || ![entry.dev, entry.ino, entry.size, entry.mtimeMs, entry.ctimeMs].every(Number.isFinite)) throw new RoomFilesError("box_failed", FILES_STOPPED_LINE);
+					if (!entry.name || /[\\/\0]/.test(entry.name) || !["file", "dir"].includes(entry.kind)) return [];
+					const relativePath = raw ? `${raw}/${entry.name}` : entry.name;
+					if (!validWorkspaceBrowserPath(relativePath)) return [];
+					try {
+						const checked = fencePath(finalFence, relativePath, "read", { decksInBox: !!actualFiles });
+						if (checked.root.path !== finalFence.room?.path || checked.real !== path.join(target.real, entry.name) || finalFence.refusal(checked.real, checked.root, "read", entry.deck)) return [];
+					} catch { return []; }
+					return [{ name: entry.name, relativePath, kind: entry.kind === "dir" ? "directory" as const : "file" as const, bytes: entry.kind === "dir" ? null : entry.size, modifiedAt: new Date(entry.mtimeMs).toISOString(), extension: entry.kind === "dir" ? "" : path.extname(entry.name).toLowerCase() }];
+				});
+				entries.sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }) : a.kind === "directory" ? -1 : 1));
+				check();
+				return { entries };
+			});
+		};
+		const result = wait ? await wait.hold("file", holding, signal, run, stopped) : await run();
+		if ("entries" in result) return result.entries;
+		folders = [...new Set([...holding, ...result.more])];
+	}
 }
 
 /**

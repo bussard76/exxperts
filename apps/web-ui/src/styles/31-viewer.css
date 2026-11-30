@@ -118,6 +118,9 @@
 	flex: none;
 	cursor: pointer;
 }
+html.desktop-app-mac .artifact-viewer-icon {
+	transform: translateY(-0.5px);
+}
 .artifact-viewer-icon:hover,
 .artifact-viewer-icon:focus-visible {
 	color: var(--fg);
