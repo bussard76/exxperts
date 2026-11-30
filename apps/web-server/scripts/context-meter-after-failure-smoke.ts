@@ -65,6 +65,15 @@ const gateway = http.createServer((req, res) => {
 	req.on("data", (chunk) => { body += chunk; });
 	req.on("end", () => {
 		const parsed = JSON.parse(body);
+		const suggestion = parsed.messages.some((message: any) => (message.role === "system" || message.role === "developer") && JSON.stringify(message.content).includes("Generate next prompt suggestions"));
+		if (suggestion) {
+			const base = { id: "cmpl_suggestion", object: "chat.completion.chunk", created: Math.floor(Date.now() / 1000), model: parsed.model };
+			res.writeHead(200, { "content-type": "text/event-stream" });
+			res.write(sseChunk({ ...base, choices: [{ index: 0, delta: { content: '["Ask another question"]' }, finish_reason: null }] }));
+			res.write(sseChunk({ ...base, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 1200, completion_tokens: 40, total_tokens: 1240 } }));
+			res.end("data: [DONE]\n\n");
+			return;
+		}
 		const instructions = parsed.messages.filter((message: any) => message.role === "system" || message.role === "developer").map((message: any) => (typeof message.content === "string" ? message.content : message.content.map((part: any) => part.text).join(""))).join("");
 		const tools = (parsed.tools ?? []).map((tool: any) => ({ name: tool.function.name, description: tool.function.description, parameters: tool.function.parameters }));
 		sent = { instructionsAndTools: tokens(instructions) + tokens(JSON.stringify(tools)), all: tokens(JSON.stringify(parsed.messages)) + tokens(JSON.stringify(parsed.tools ?? [])) };
@@ -209,7 +218,7 @@ function smokeEnv(): NodeJS.ProcessEnv {
 function usageRows(agentId: string): any[] {
 	const file = path.join(productAppRoot, "usage.jsonl");
 	if (!fs.existsSync(file)) return [];
-	return fs.readFileSync(file, "utf-8").split("\n").filter(Boolean).map((line) => JSON.parse(line)).filter((row) => row.agent === agentId);
+	return fs.readFileSync(file, "utf-8").split("\n").filter(Boolean).map((line) => JSON.parse(line)).filter((row) => row.agent === agentId && row.kind !== "suggestions");
 }
 
 interface Room { agentId: string; conversationId: string; ws: WsHarness }
