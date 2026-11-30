@@ -998,6 +998,7 @@ export function App() {
 	const persistTimerRef = useRef<number | null>(null);
 
 	const wsRef = useRef<WebSocket | null>(null);
+	const [workspaceReady, setWorkspaceReady] = useState<{ socket: WebSocket; agentId: string; conversationId: string } | null>(null);
 	// The ways back under a room's yes wait on this connection's replies; a new connection settles the old one's as not done.
 	const roomAskRepliesRef = useRef(roomAskReplies(() => false));
 	const suggestionCompletionRef = useRef<string | null>(null);
@@ -2805,6 +2806,7 @@ export function App() {
 		const wsScheme = location.protocol === "https:" ? "wss" : "ws";
 		const ws = new WebSocket(`${wsScheme}://${wsHost}/ws?${wsParams.toString()}`, pagePersonProtocols());
 		wsRef.current = ws;
+		setWorkspaceReady(null);
 		roomAskRepliesRef.current.closed();
 		roomAskRepliesRef.current = roomAskReplies((frame) => {
 			// A line under a yes is drawn from the saved conversation, before this connection opens: a press then goes once it does.
@@ -2899,6 +2901,7 @@ export function App() {
 			const deliberate = stale || suppressReconnectRef.current;
 			noteConnectionClosed(deliberate);
 			if (stale) return;
+			setWorkspaceReady(null);
 			roomAskRepliesRef.current.closed();
 			clearSuggestions();
 			setConnected(false);
@@ -3019,6 +3022,8 @@ export function App() {
 				// a late ready from a replaced socket must not reset its
 				// successor's reconnect ladder.
 				if (wsRef.current !== ws) return;
+				const currentRoom = persistentChatRef.current;
+				if (currentRoom && msg.persistentAgentId === currentRoom.agentId && msg.conversationId === currentRoom.conversationId) setWorkspaceReady({ socket: ws, agentId: currentRoom.agentId, conversationId: currentRoom.conversationId });
 				cancelScheduledReconnect();
 				setSignedOut(null);
 				setRoomModelNotOffered(false);
@@ -9413,7 +9418,7 @@ export function App() {
 					appearance={appearance}
 					onSetAppearance={setAppearance}
 					onSettings={openSettings}
-					workspaceSlot={persistentChat ? <WorkspaceFileBrowser agentId={persistentChat.agentId} conversationId={persistentChat.conversationId} selectedPath={activeWorkspacePath(rightPane)} onFileSelect={openWorkspaceFile} /> : undefined}
+					workspaceSlot={persistentChat ? <WorkspaceFileBrowser agentId={persistentChat.agentId} conversationId={persistentChat.conversationId} ready={workspaceReady?.socket === wsRef.current && workspaceReady?.agentId === persistentChat.agentId && workspaceReady?.conversationId === persistentChat.conversationId} selectedPath={activeWorkspacePath(rightPane)} onFileSelect={openWorkspaceFile} /> : undefined}
 					assetsSlot={persistentChat ? <AttachmentsEntry count={attachmentRows.length} open={attachmentsView !== null} onClick={toggleAttachments} /> : undefined}
 				/>
 			}

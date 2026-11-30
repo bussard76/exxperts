@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { ApiRequestError } from "../api";
 import { WORKSPACE_PATH_DRAG_TYPE } from "../composer-text-insertion";
 import { listWorkspaceFiles, type WorkspaceFileEntry } from "../workspace-files-api";
 import { useHoverTooltip } from "./workspace-hover-tooltip";
@@ -6,6 +7,7 @@ import { useHoverTooltip } from "./workspace-hover-tooltip";
 interface Props {
 	agentId: string;
 	conversationId: string;
+	ready?: boolean;
 	selectedPath?: string | null;
 	onFileSelect?: (entry: WorkspaceFileEntry) => void;
 }
@@ -13,7 +15,7 @@ interface Props {
 const ROOT_PATH = "";
 const FILE_TREE_REFRESH_MS = 2000;
 
-export function WorkspaceFileBrowser({ agentId, conversationId, selectedPath = null, onFileSelect }: Props) {
+export function WorkspaceFileBrowser({ agentId, conversationId, ready = false, selectedPath = null, onFileSelect }: Props) {
 	const [root, setRoot] = useState<{ displayLabel: string; basename: string } | null>(null);
 	const fileButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 	const previousSelectedPathRef = useRef<string | null>(selectedPath);
@@ -28,20 +30,28 @@ export function WorkspaceFileBrowser({ agentId, conversationId, selectedPath = n
 	entriesByPathRef.current = entriesByPath;
 	const refreshInFlightRef = useRef(false);
 	const generationRef = useRef(0);
+	const readyRef = useRef(ready);
+	readyRef.current = ready;
+	const failedInitialRef = useRef<number | null>(null);
 
 	useEffect(() => {
 		const generation = ++generationRef.current;
+		failedInitialRef.current = null;
 		setRoot(null);
 		setEntriesByPath({});
 		setExpanded(new Set());
 		setLoadingPaths(new Set());
 		setLoading(true);
 		setError(null);
-		void loadDirectory(ROOT_PATH, generation, true);
+		void loadDirectory(ROOT_PATH, generation, true, false, true);
 		return () => {
 			generationRef.current += 1;
 		};
 	}, [agentId, conversationId]);
+
+	useEffect(() => {
+		if (ready) recoverInitial();
+	}, [ready, agentId, conversationId]);
 
 	useEffect(() => {
 		let active = true;
@@ -78,7 +88,16 @@ export function WorkspaceFileBrowser({ agentId, conversationId, selectedPath = n
 		return () => window.cancelAnimationFrame(frame);
 	}, [selectedPath]);
 
-	async function loadDirectory(relativePath: string, generation = generationRef.current, isRoot = false, background = false): Promise<void> {
+	function recoverInitial(): void {
+		const generation = failedInitialRef.current;
+		if (!readyRef.current || generation === null || generation !== generationRef.current) return;
+		failedInitialRef.current = null;
+		void loadDirectory(ROOT_PATH, generation, true);
+	}
+
+	async function loadDirectory(relativePath: string, generation = generationRef.current, isRoot = false, background = false, initial = false): Promise<void> {
+		const initialBeforeReady = initial && !readyRef.current;
+		let recover = false;
 		setLoadingPaths((current) => new Set(current).add(relativePath));
 		if (isRoot && !background) setLoading(true);
 		try {
@@ -88,6 +107,10 @@ export function WorkspaceFileBrowser({ agentId, conversationId, selectedPath = n
 			setEntriesByPath((current) => ({ ...current, [listing.path]: listing.entries }));
 			if (!background || isRoot) setError(null);
 		} catch (cause) {
+			if (generation === generationRef.current && initialBeforeReady && cause instanceof ApiRequestError && cause.status === 503 && cause.code === "box_failed") {
+				failedInitialRef.current = generation;
+				recover = true;
+			}
 			if (generation === generationRef.current && (!background || isRoot)) setError((cause as Error).message || "Failed to load workspace files.");
 		} finally {
 			if (generation !== generationRef.current) return;
@@ -98,6 +121,7 @@ export function WorkspaceFileBrowser({ agentId, conversationId, selectedPath = n
 			});
 			if (isRoot && !background) { setLoading(false); setLoadedFor(identity); }
 		}
+		if (recover) recoverInitial();
 	}
 
 	function toggleDirectory(entry: WorkspaceFileEntry): void {
