@@ -170,6 +170,7 @@
 	color: var(--row-muted);
 }
 .room-model-option-reason {
+	overflow-wrap: anywhere;
 	color: var(--row-muted);
 	font-size: 12px;
 }
