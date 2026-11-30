@@ -6,6 +6,7 @@ Issue: [#24](https://github.com/bussard76/exxperts/issues/24)
 Architecture decision: [ADR-0009](../adr/0009-server-owned-prompt-suggestions.md)
 Decision answers: `/home/developer/controller-exxperts/t24-front-answers-2026-11-26.md`; Sascha confirmed 2026-11-26: “Ja, so übergeben”. On 2026-11-26 Sascha additionally authorized the internal answer identity lifecycle: “Ja, interne Antwort-ID einführen”.
 Recipient-scope amendment: Sascha decided 2026-11-26: “A: nur ins Fenster, das die Antwort führt”. Preserve the existing owner/adopter semantics; suggestions go only to the window leading the answer. The Q08 goal of all-window/background suggestions is superseded; a background answer without a leading window gets no suggestions. No observer channel is added.
+Model amendment: Sascha decided 2026-11-30: “Kleinstes Modell des Providers, ohne Denken” (Front `msg_1a8306a230c7`) and “Haiku 5.5 beim selben Key” (Front `msg_782f9173f697`). This supersedes the 2026-11-26 Q02 Memorize-only selection, no-mapping policy and missing-Memorize consequence; the other accepted contracts remain in force.
 Prior review: `docs/reviews/T24-SUGGESTIONS-architecture-spec.md`, verdict `level-3`, commit `c1dcdc21ba4c54b35760c28059d9426a796e48e9`.
 
 ## Architecture impact
@@ -19,7 +20,7 @@ ADR-0009 is accepted. Sascha's source answer for Q01–Q14 is the answer file ab
 ### Trigger and model
 
 - Run exactly one generation for each successfully finished answer that has a leading window under the existing owner/adopter semantics: successful `agent_end`, with no error or stop. Do not run for stop, error, retry intermediate states, or a background answer without a leading window; a retry counts only at its successful end. For queued turns, generate only for the latest finished answer and cancel older running generation. Deliver only while the result remains current and the same window still leads the answer. Deduplicate on `(roomId, threadId, answerId)`.
-- Use the existing provider's configured Memorize model (`processes.absorb`) for the provider that produced the answer. Do not add a model table or switch providers. If there is no absorb model or that provider is not ready, generate no suggestions. Apply the same rule to gateway and custom providers.
+- Select from the exact provider that produced the answer: `openai-codex` / `gpt-6-luna`, `anthropic` / `claude-haiku-5-5`, or `anthropic-api-key` / `claude-haiku-5-5`. These named locks take precedence over custom or Memorize preferences. The key-provider lock applies without a custom profile and requires that provider's own configured key authentication, not Anthropic sign-in credentials. For other custom or gateway providers whose smallest tier is undefined, use that exact provider profile's existing `processes.absorb` lock; preserve a gateway's provider ID, endpoint binding and authentication. Require the selected lock to match the answering provider, the model to be registered, and that provider's authentication to be configured. An absent or mismatched lock, missing model or missing authentication produces no suggestion call; never fall back across providers. Pass `thinkingLevel: "off"` explicitly for the isolated suggestion call.
 
 ### Context and privacy
 
@@ -58,7 +59,7 @@ Sascha approved an exception to a dedicated design export because the surface ch
 sequenceDiagram
     participant Turn as Room turn
     participant Server as Suggestion producer
-    participant Model as Provider Memorize model
+    participant Model as Same-provider selected suggestion model
     participant Socket as Existing leading owner/adopter socket
     participant UI as Current thread composer
     Turn->>Server: start logical answer (allocate answerId)
@@ -66,7 +67,7 @@ sequenceDiagram
     Turn->>Server: successful final completion (roomId, threadId, answerId)
     Server-->>Socket: publish live completion and answerId
     Server->>Server: dedupe and bound last 3 text exchanges
-    Server->>Model: tool-less request, at most 200 output tokens, 10 s
+    Server->>Model: tool-less request, thinking off, at most 200 output tokens, 10 s
     Model-->>Server: JSON array or error
     Server->>Server: validate; error becomes empty items
     Server-->>Socket: suggestions {roomId, threadId, answerId, items}
