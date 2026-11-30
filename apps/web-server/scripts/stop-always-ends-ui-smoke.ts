@@ -19,7 +19,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { chromium, type Page } from "playwright";
-import { assert, baseUrl, createRoom, DEAF_MARKER, FAST_ANSWER_CHUNKS, gatewayRequests, getStatus, LATE_TEXT, reportDetachedFailure, scriptDir, startDetachedServer, stopDetachedServer, waitUntil } from "./persistent-room-detached-turn-setup.js";
+import { assert, baseUrl, createRoom, DEAF_MARKER, FAST_ANSWER_CHUNKS, gatewayRequests, getStatus, LATE_TEXT, reportDetachedFailure, scriptDir, setSuggestionResponse, startDetachedServer, stopDetachedServer, waitUntil } from "./persistent-room-detached-turn-setup.js";
 import { STOP_CUT_ANSWER_SENTENCE } from "../src/turn-ended-by.js";
 import { SMOKE_AUTH_TOKEN } from "./smoke-server-process.js";
 
@@ -60,6 +60,7 @@ async function enter(page: Page, name: string): Promise<void> {
 const preload = new URL(`file://${path.join(scriptDir, "smoke-ignores-stop-preload.mjs")}`).href;
 let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
 try {
+	setSuggestionResponse('["Ask another question"]');
 	await startDetachedServer(undefined, { env: { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${preload}`.trim() } });
 	browser = await chromium.launch();
 	for (const { name, viewport } of WIDTHS) {
@@ -111,20 +112,21 @@ try {
 		await send(queued, "Sent while stopping");
 		await boxSays("Waiting for the connection…");
 		await box.fill("Typed while it reconnects");
-		const heard = gatewayRequests.length;
+		const chatCount = () => gatewayRequests.filter((request) => !request.suggestion).length;
+		const heard = chatCount();
 		await queued.locator('.send-btn:enabled[title="Send"]').first().waitFor({ timeout: 15_000 });
 		// The room's own word that it caught up: everything it opens with is on screen by now.
 		await queued.getByText("Connected again.").first().waitFor({ timeout: 15_000 });
-		assert((await shown("Sent while stopping")) === 1 && gatewayRequests.length === heard, `${name}: the message sent while stopping waits above the box, once, and went nowhere, got ${await shown("Sent while stopping")} on screen and ${gatewayRequests.length - heard} calls`);
+		assert((await shown("Sent while stopping")) === 1 && chatCount() === heard, `${name}: the message sent while stopping waits above the box, once, and went nowhere, got ${await shown("Sent while stopping")} on screen and ${chatCount() - heard} calls`);
 		assert((await box.inputValue()) === "Typed while it reconnects", `${name}: the words typed while it reconnected are still in the box, got ${await box.inputValue()}`);
 		await queued.getByRole("button", { name: "Send now" }).first().click();
-		await waitUntil(async () => gatewayRequests.length === heard + 1 && (await getStatus(queuedId)).activeThread?.inFlight !== true, `${name}: the message sent while stopping is answered`);
+		await waitUntil(async () => chatCount() === heard + 1 && (await getStatus(queuedId)).activeThread?.inFlight !== true, `${name}: the message sent while stopping is answered`);
 		await queued.locator('.send-btn:enabled[title="Send"]').first().click();
-		await waitUntil(async () => gatewayRequests.length === heard + 2 && (await getStatus(queuedId)).activeThread?.inFlight !== true, `${name}: the typed words are answered`);
+		await waitUntil(async () => chatCount() === heard + 2 && (await getStatus(queuedId)).activeThread?.inFlight !== true, `${name}: the typed words are answered`);
 		await enter(queued, `Queued ${name} Room`);
 		await queued.getByText("Typed while it reconnects", { exact: true }).first().waitFor({ timeout: 15_000 });
 		assert((await shown("Sent while stopping")) === 1 && (await shown("Typed while it reconnects")) === 1 && (await queued.getByRole("button", { name: "Send now" }).count()) === 0, `${name}: after a reload each is there once and nothing waits`);
-		assert(gatewayRequests.length === heard + 2, `${name}: each went out once, got ${gatewayRequests.length - heard} calls`);
+		assert(chatCount() === heard + 2, `${name}: each went out once, got ${chatCount() - heard} calls`);
 		console.log(`ok 4 ${name}: a message sent while stopping waits, and goes out once`);
 		console.log(`ok 5 ${name}: words typed while it reconnects stay, and go out once`);
 		await queuedContext.close();
