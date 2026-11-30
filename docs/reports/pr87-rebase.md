@@ -637,3 +637,54 @@ The route module accepts a single private factory installation, and the socket m
 UI and script typechecks exited 0; the normal signed product commit and push ran the linked fork hooks. Seven focused route/race and handoff scripts exited 0 (109/109 including script tests). `windows-wait-smoke.ts` exited 0 (103/103), preserving its non-overlap, expansion and abort coverage; `windows-switch-on-smoke.ts` exited 0 (103/103) on rerun. A preceding three-script run exited 1 (104/105) because the controlled original-route reproduction temporarily overlapped a synthetic server startup; that server observed mismatched module exports. The original route was restored immediately, and the failed Windows switch smoke passed alone; the other two scripts in that run passed. Direct unchanged `windows-box-request-smoke.ts` and `restart-holders-smoke.ts` both exited 0. No Windows expected imports or assertions were changed. The earlier full gate remains failed and is not waived; the independent full gate, native Mac and Windows measurements and native desktop handoff remain open. No Developer full gate, native server gate, Docker, paid calls or production data were used.
 
 The unchanged `windows-box-request-smoke.ts` and `restart-holders-smoke.ts` then ran together through the attributed, unchanged full-gate host lock and exited 0 (2/2); the run waited for another task's existing gate to finish. This is a targeted smoke run, not a full gate.
+
+## Linux gate repair (2026-11-30)
+
+The reviewed input was `a3ad7b91c9573efe0d3b7e9e22c6f6c5bcfe89bd`, based on upstream `b898e851813b4da0211e6a049e9537160391091f` and source PR head `5fcffe1036b2d6f867d6583b29822c4985d36fba`. The product/test candidate for this repair is `e79f324177ef6e3d37a5308f71be1ef22ee21e1b`; replaying its target-relative diff without the two fork reports produces tree `929ae657fae9840238a55de03c151f5962e94a8b`, 78 changed product/test paths. The path-only grant decision and fork issue #25 remain in force. No fork-main merge or upstream ref change was made.
+
+The original 518/526 full run, isolated reruns and comparison logs are in `/home/developer/controller-exxperts/evidence/t87-r2-baseline/`. Each of the seven named cases exited 1 in both the candidate isolated run and the comparison; the full-run-only AI setup case passed its isolated rerun. No new upstream baseline or Developer full suite was run. Existing unchanged smokes provided the red assertions for these repairs:
+
+| Case | Diagnosis and repair | Red/green evidence |
+| --- | --- | --- |
+| `settings-nothing-runs-out-ui-smoke.ts` | An unbreakable room name in a disabled model's reason extended past its narrow column; the reason can now wrap anywhere. | Original isolated exit 1, 2 px overflow; direct attributed gate exit 0 after the CSS fix. |
+| `room-edit-last-message-smoke.ts` | The fixture looked for approval buttons in the transcript and missed the current panel above the composer and its Run once control. It now answers that existing prompt; command approval remains in force. | Original isolated exit 1, two timeouts; an intermediate attempt still timed out, and panel inspection showed the actual control. Attributed gate exit 0, including both previously failing cases. |
+| `settings-look-skill-pages-ui-smoke.ts` | The inline monospace path enlarged its text flex item to 19 px, making the 40 px review strip 41 px. The inline path no longer enlarges the line box. | Original isolated exit 1 and a measured attributed rerun exit 1; unchanged smoke exit 0 after the fix, including short and wrapped paths. |
+| `settings-needed-field-words-ui-smoke.ts` | The error line occupied 18 px, while the replacement hint containing inline monospace text occupied 19 px, moving later fields by one pixel. The hint's inline code no longer enlarges the line box. | Original isolated exit 1 and measured attributed rerun exit 1; unchanged smoke exit 0 after the fix. |
+| `room-topbar-ui-smoke.ts` | At simulated Mac 125% zoom the maximize text glyph's ink centred at 25.75 window points instead of 25. The Mac viewer control shifts up half a CSS pixel. | Original isolated exit 1 and unchanged attributed rerun exit 1; unchanged smoke exit 0, 177 checks at all covered simulated Mac and Windows layouts. This is not native Mac or Windows evidence. |
+| `settings-look-skills-ui-smoke.ts` | The busy update button measured 93 px while its slot was 92 px. The desktop and touch slots now reserve 94 and 106 px respectively. | Original isolated exit 1 and measured attributed rerun exit 1; unchanged smoke exit 0 at desktop and phone widths in both themes. |
+| `container-forward-smoke.ts` | The host's only non-loopback IPv4 address is outside the existing accepted peer ranges. Connecting to that address selects it as the peer and is refused before the echo. A synthetic 127.0.0.2 listener forwarding to 127.0.0.1 returned the exact bytes with the unchanged authorization rule. | Original isolated exit 1, empty echo; the synthetic loopback check exited 0. The whole existing case requires an accepted non-loopback peer and also proceeds to native server checks, which this task prohibits; it was not rerun here. No authorization was relaxed. |
+
+The local non-loopback dependency was checked with `node -e 'const f=require("./bin/lib/container-forward.cjs"); console.log(JSON.stringify({addresses:f.listenAddresses().length, accepted:f.listenAddresses().map(f.acceptsPeer)}))'` (exit 0: one address, `[false]`). The ordinary synthetic check used `openContainerListeners` at `127.0.0.2`, an echo server at `127.0.0.1` on the same ephemeral port and a half-closing client sending `synthetic echo`; it exited 0 with `{"expected":"synthetic echo","actual":"synthetic echo"}`. It used no Docker, account, external service or native server.
+
+Setup: `EXXETA_SKIP_BROWSER_INSTALL=1 npm ci` exited 0 with normal lifecycle scripts, and `npm run build -w @exxeta/pi-web-ui` exited 0 after each CSS change. The locked Playwright package is 1.60.0 and its installed browser descriptor selects Chromium revision 1223 here; the comparison report names revision 1248 and Chrome 156, so exact browser equality is not established. The first browser checks used the pre-existing installation; after `npm ci`, the same locked 1.60.0 and 1223 selection were confirmed. The linked same-project hooks ran on each signed commit and push; the three untracked links are local setup, not contribution files.
+
+All `gate` invocations below were prefixed with `GATE_TASK='T87-LINUX-GATE' GATE_WORKER='t87-linux-gate-dev' GATE_ROLE='Developer' GATE_AGENT='codex' GATE_MODEL='gpt-6.1-terra'`. `npx tsc --noEmit -p apps/web-ui/tsconfig.json && npm run typecheck:scripts` exited 0, and the normal commit hooks repeated these checks. `gate npm run test:scripts apps/web-server/scripts/workspace-grant-parity-api-smoke.ts` exited 0, 103/103. `gate npm run test:scripts apps/web-server/scripts/workspace-files-client-smoke.ts apps/web-server/scripts/workspace-listing-box-refusal-smoke.ts apps/web-server/scripts/workspace-listing-box-race-smoke.ts apps/web-server/scripts/workspace-shared-listing-smoke.ts` exited 0, 106/106. The unchanged `gate npx tsx apps/web-server/scripts/buttons-look-ui-smoke.ts` exited 0, sweeping 1,938 buttons. These preserve the prior stylesheet order and POSIX colon listing/preview checks; neither area was otherwise changed.
+
+The synthetic loopback command was:
+
+```sh
+node <<'NODE'
+const net = require('node:net');
+const { openContainerListeners } = require('./bin/lib/container-forward.cjs');
+(async () => {
+  const echo = net.createServer(socket => socket.pipe(socket));
+  await new Promise(resolve => echo.listen(0, '127.0.0.1', resolve));
+  const port = echo.address().port;
+  const forward = await openContainerListeners(port, { addresses: ['127.0.0.2'] });
+  const result = await new Promise((resolve, reject) => {
+    const socket = net.connect(port, '127.0.0.2', () => socket.end('synthetic echo'));
+    let data = ''; socket.on('data', chunk => data += chunk); socket.on('end', () => resolve(data)); socket.on('error', reject);
+  });
+  console.log(JSON.stringify({ expected: 'synthetic echo', actual: result }));
+  forward.close(); echo.close(); process.exitCode = result === 'synthetic echo' ? 0 : 1;
+})().catch(error => { console.error(error); process.exitCode = 1; });
+NODE
+```
+
+Final serial regression on product/test candidate `e79f324177ef6e3d37a5308f71be1ef22ee21e1b`, with only this report subsequently changed: the following attributed command exited 0, 7/7 in 616 seconds. It includes the full-run-only AI setup failure; that unchanged smoke also exited 0 directly before the combined run.
+
+```sh
+GATE_TASK='T87-LINUX-GATE' GATE_WORKER='t87-linux-gate-dev' GATE_ROLE='Developer' GATE_AGENT='codex' GATE_MODEL='gpt-6.1-terra' gate npm run smokes -- --jobs 1 settings-nothing-runs-out-ui-smoke.ts room-edit-last-message-smoke.ts settings-look-skill-pages-ui-smoke.ts settings-needed-field-words-ui-smoke.ts room-topbar-ui-smoke.ts settings-look-skills-ui-smoke.ts settings-look-ai-setup-ui-smoke.ts
+```
+
+The independent full Linux gate and conformance must still run on the resulting head. Native Mac and Windows sequencing remains separate. The existing container-forward full smoke remains unmeasured under this task's native-server restriction and requires the accepted non-loopback peer described above; the original full Linux failure is not represented as a pass.
