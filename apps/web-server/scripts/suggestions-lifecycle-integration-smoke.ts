@@ -114,12 +114,23 @@ try {
    assert.equal(liveSocket[result].answerId, originalTurns[0]!.answerId);
    verifyDelivery(room, ready.conversationId, originalTurns[0]!.answerId!);
   }
-  await adopter.waitForFunction(() => document.querySelector(".composer textarea")?.getAttribute("placeholder") === "A follow-up");
+  const visibleHint = adopter.locator('.composer textarea:visible:placeholder-shown[placeholder="A follow-up"]').first();
+  await visibleHint.waitFor({ state: "visible" });
+  const hintObservedAt = performance.now();
   const emission = observations.find((entry) => entry.kind === "emission" && entry.type === "answer_lifecycle" && entry.phase === "complete" && entry.answerId === liveSocket[completion].answerId && entry.roomId === room);
   if (process.env.T24_OBSERVATION_CHILD) assert.ok(emission, "successful answer completion is observed at the producer");
-  const elapsed = performance.now() - (emission?.observedAt ?? completionTimes.get(liveSocket[completion])!);
+  const elapsed = hintObservedAt - (emission?.observedAt ?? completionTimes.get(liveSocket[completion])!);
   assert.ok(Number.isFinite(elapsed) && elapsed < 2000, `immediate fake completion to visible hint: ${elapsed.toFixed(1)} ms`);
   console.log(`fake completion to visible hint: ${elapsed.toFixed(1)} ms`);
+  const adopterBox = adopter.locator(".composer textarea").first();
+  assert.equal(await adopterBox.inputValue(), "", "the visible hint is shown on the empty composer");
+  await adopterBox.fill("Synthetic text covering the placeholder");
+  assert.equal(await visibleHint.count(), 0, "a filled composer does not show its placeholder");
+  await adopterBox.fill("");
+  await adopterBox.evaluate((element) => { element.style.visibility = "hidden"; });
+  assert.equal(await visibleHint.count(), 0, "a hidden composer does not show its placeholder");
+  await adopterBox.evaluate((element) => { element.style.removeProperty("visibility"); });
+  assert.equal(await visibleHint.count(), 1, "the empty visible composer shows its placeholder again");
   await adopter.close();
 
   const ownershipRoom = await createRoom("Ownership Room");

@@ -60,6 +60,8 @@ const WRITTEN_FOR_AN_HOUR = 11_797;
 const OUTPUT = 577;
 const BILLED = (INPUT * 4 + WRITTEN_FOR_AN_HOUR * 8 + OUTPUT * 20) / 1_000_000;
 const AT_FIVE_MINUTE_RATE = (INPUT * 4 + WRITTEN_FOR_AN_HOUR * 5 + OUTPUT * 20) / 1_000_000;
+// Haiku 5.5: $0.1 input and $0.5 output per million; one-hour writes cost twice input.
+const SUGGESTION_BILLED = (INPUT * 0.1 + WRITTEN_FOR_AN_HOUR * 0.2 + OUTPUT * 0.5) / 1_000_000;
 
 let turns = 0;
 function sse(res: http.ServerResponse, event: string, payload: unknown): void {
@@ -152,11 +154,12 @@ try {
 	assert(Math.abs(row.cost - BILLED) < 1e-9, `the row's cost prices a one-hour write at twice the input price: expected ${BILLED}, got ${row.cost} (the five-minute rate would be ${AT_FIVE_MINUTE_RATE})`);
 	pass(`the usage row carries the one-hour writes and costs $${BILLED.toFixed(4)}, not $${AT_FIVE_MINUTE_RATE.toFixed(4)}`);
 	const suggestion = usageRows().find((candidate) => candidate.agent === room && candidate.kind === "suggestions")!;
-	assert(Math.abs(suggestion.cost - BILLED) < 1e-9, `the suggestion has the known nonzero cost, got ${suggestion.cost}`);
+	assert(suggestion.provider === "anthropic" && suggestion.model === "claude-haiku-5-5", `the suggestion uses Anthropic Haiku, got ${JSON.stringify(suggestion)}`);
+	assert(Math.abs(suggestion.cost - SUGGESTION_BILLED) < 1e-9, `the suggestion has the known nonzero cost, got ${suggestion.cost}`);
 
 	const wallet = await api("/api/usage");
 	const shown = wallet.body.totals.cost.billed + wallet.body.totals.cost.plan + wallet.body.totals.cost.unattributed;
-	assert(Math.abs(shown - 2 * BILLED) < 1e-9 && wallet.body.totals.estimatedTurns === 0, `the Wallet shows the chat and suggestion costs, got ${JSON.stringify(wallet.body.totals)}`);
+	assert(Math.abs(shown - (BILLED + SUGGESTION_BILLED)) < 1e-9 && wallet.body.totals.estimatedTurns === 0, `the Wallet shows the chat and suggestion costs, got ${JSON.stringify(wallet.body.totals)}`);
 	pass("the Wallet shows the chat and suggestion total");
 
 	// The same row stored at zero, and an older row that predates the one-hour count.
@@ -169,7 +172,7 @@ try {
 	const repriced = rows.find((entry) => entry.kind === "chat" && entry.ts === row.ts + 1);
 	const older = rows.find((entry) => entry.kind === "chat" && entry.ts === row.ts + 2);
 	assert(live && suggestionExport && repriced && older, `the export identifies the live, suggestion, repriced and older rows, got ${JSON.stringify(rows)}`);
-	assert(suggestionExport.pricedAt === "turn" && Math.abs(suggestionExport.cost - BILLED) < 1e-9, `the suggestion row keeps its own cost, got ${JSON.stringify(suggestionExport)}`);
+	assert(suggestionExport.pricedAt === "turn" && Math.abs(suggestionExport.cost - SUGGESTION_BILLED) < 1e-9, `the suggestion row keeps its own cost, got ${JSON.stringify(suggestionExport)}`);
 	assert(live.pricedAt === "turn" && Math.abs(live.cost - BILLED) < 1e-9, `the live row keeps its own cost, got ${JSON.stringify(live)}`);
 	assert(repriced.pricedAt === "today" && Math.abs(repriced.cost - BILLED) < 1e-9, `a row stored at zero reprices to the turn's total, got ${JSON.stringify(repriced)}`);
 	assert(older.pricedAt === "today" && Math.abs(older.cost - AT_FIVE_MINUTE_RATE) < 1e-9, `a row without the one-hour count prices as before, got ${JSON.stringify(older)}`);
