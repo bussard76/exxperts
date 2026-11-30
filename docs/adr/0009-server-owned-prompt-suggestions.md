@@ -33,7 +33,7 @@ The dispatch supplied that exact quote and the following accepted architecture c
 
 - The server owns automatic suggestion generation after an answer, with no tools.
 - Use only text of the last three exchanges: user prompts and assistant answers, about 4,000 characters maximum. Exclude tool results, attachments and files.
-- Use one fixed, named small model per provider. Never switch providers; generate no suggestions if the room's provider has no configured eligible model.
+- Use one fixed, named small model per provider. Never switch providers; generate no suggestions if the answering provider has no eligible registered model or configured authentication (see the 2026-11-30 amendment below).
 - Errors and timeouts after 10 seconds are silent and keep the ordinary hint.
 - Do not persist suggestions. Discard a result stale for a different answer, room or thread.
 - Preserve issue #24's grey ghost text, Tab/Shift+Tab cycling and Right Arrow acceptance. Acceptance inserts ordinary composer text without sending; typing hides the suggestion; suggestions never trigger tools, connectors or actions.
@@ -44,13 +44,19 @@ Decided by: Sascha (2026-11-26), option A: “A: nur ins Fenster, das die Antwor
 
 Keep the existing owner/adopter semantics. Suggestion lifecycle messages and suggestion results go only to the existing window that leads the answer. Do not add an observer channel or fan out to other same-room windows. The Q08 goal of suggestions for all windows and background answers is superseded: a background answer with no leading window produces no suggestions. This narrows the recipient scope; it does not change the server-owned generation decision, the Q07 payload, answer identity, or detached-adoption identity.
 
-The accepted answer selects the provider's existing `processes.absorb` Memorize model, avoiding a new model table. It fixes context limits, usage/logging policy, cancellation, the `suggestions` room-socket message, ephemeral lifecycle, JSON parsing, composer precedence and keyboard behavior. The answers do not name literal provider model IDs: implementation must use the configured Memorize model for the provider that produced the answer and must not add a provider or model mapping.
+The 2026-11-26 accepted Q02 answer selected the provider's existing `processes.absorb` Memorize model, with no provider or model mapping. That selection and no-mapping policy are superseded by the 2026-11-30 amendment below. The answers also fix context limits, usage/logging policy, cancellation, the `suggestions` room-socket message, ephemeral lifecycle, JSON parsing, composer precedence and keyboard behavior.
+
+### Reconciled amendment — suggestion model (2026-11-30)
+
+Decided by: Sascha (2026-11-30), “Kleinstes Modell des Providers, ohne Denken”, relayed by Front in `msg_1a8306a230c7`; and “Haiku 5.5 beim selben Key”, relayed by Front in `msg_782f9173f697`. These decisions supersede Q02's Memorize-only selection, no-mapping policy and consequence for a missing Memorize model; the other accepted contracts remain in force.
+
+Select from the exact provider that produced the successful answer: `openai-codex` / `gpt-6-luna`, `anthropic` / `claude-haiku-5-5`, or `anthropic-api-key` / `claude-haiku-5-5`. These named locks take precedence over custom or Memorize preferences. The key-provider lock applies even without a custom profile and requires that exact provider's configured key authentication, not Anthropic sign-in credentials. For other custom or gateway providers whose smallest tier is undefined, use that exact provider profile's existing `processes.absorb` lock; preserve a gateway's provider ID, endpoint binding and authentication. Require the selected lock to match the answering provider, the model to be registered, and that provider's authentication to be configured. An absent or mismatched lock, missing model or missing authentication produces no suggestion call and leaves the ordinary hint; never fall back across providers. Pass `thinkingLevel: "off"` explicitly for the isolated suggestion call.
 
 ## Consequences
 
 The server gains responsibility for the bounded post-answer provider call, validation and correlation. The UI receives plain text for an explicitly accepted composer action. Conversation text leaves the room for an additional call to the same provider, with additional latency, usage and potential cost; staying with the same provider does not establish its retention or logging policy. Suggestion generation cannot execute tools or read extra room content.
 
-No eligible configured Memorize model, a silent error or a 10-second timeout leaves the ordinary hint. Suggestions are ephemeral: room switches lose them, reconnect and restart do not restore them. Only the existing window leading an answer receives its suggestion lifecycle and current result; other windows receive no observer copy. A background answer without a leading window produces no suggestions. The answer fixes correlation fields and client-side last-answer validation.
+No eligible registered model or configured provider authentication, a silent error or a 10-second timeout leaves the ordinary hint. Suggestions are ephemeral: room switches lose them, reconnect and restart do not restore them. Only the existing window leading an answer receives its suggestion lifecycle and current result; other windows receive no observer copy. A background answer without a leading window produces no suggestions. The answer fixes correlation fields and client-side last-answer validation.
 
 The existing isolated worker, room model catalog and composer hint logic remain candidate seams, not a mandate for a new module or refactoring. No new dependency or route is specified. Sascha approved no dedicated design export because the UI change is limited to the existing placeholder's grey text; the fixture-gallery fake and Mermaid logic diagram are the outside-in artifacts. Implementation remains blocked pending a fresh independent Architect spec review.
 
