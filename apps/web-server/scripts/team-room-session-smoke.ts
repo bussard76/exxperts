@@ -2334,6 +2334,8 @@ const DELTA_EVENTS = new Set(["message_update", "turn_delta"]);
 function stepRecord(frames: any[]): unknown[] {
 	const out: unknown[] = [];
 	for (const frame of frames) {
+		// T24 adds its own live frames; compare the original desktop frames in full.
+		if (frame.type === "answer_lifecycle" || frame.type === "suggestions") continue;
 		const shape = frame.type === "event" && DELTA_EVENTS.has(frame.event?.type) ? `event:${frame.event.type}` : normalised(frame);
 		if (typeof shape === "string" && out.at(-1) === shape) continue;
 		out.push(shape);
