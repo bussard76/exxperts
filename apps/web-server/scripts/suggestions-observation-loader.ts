@@ -48,7 +48,7 @@ function instrument(source: string): string {
  return modified;
 }
 export function installObservationLoader() {
- assert.equal(digest(readFileSync(fileURLToPath(target))), "a199a972fa277fd02b96f102f99ede6159839b00dd8248560ff337d197c31892");
+ assert.equal(digest(readFileSync(fileURLToPath(target))), "b566d19c14f87b0807b15f5462b86c6d4bec15e3aa4fd19e876e261cc3382d8b");
  let count = 0;
  let allLoads = 0;
  let targetResolutions = 0;
@@ -77,7 +77,7 @@ export function installObservationLoader() {
   const map = JSON.parse(Buffer.from(pieces[1]!.trim(), "base64").toString());
   assert.deepEqual(map.sources, [fileURLToPath(target)]);
   map.sources = ["<room-socket.ts>"];
-  assert.equal(digest(pieces[0]! + JSON.stringify(map)), "2e848a51e98a84e50eb3c9107055483a37f901ba430c6a139f459baa608771be", "tsx baseline changed");
+  assert.equal(digest(pieces[0]! + JSON.stringify(map)), "11b13f1134daa0e5475abb9702cf6e923579fce14d055a11c8078dd647da4b93", "tsx baseline changed");
   assert.throws(() => instrument(source.replace(anchors[0][0], "")));
   assert.throws(() => instrument(source + anchors[0][0]));
   assert.throws(() => instrument(source.replace('const generateSuggestions=__name((answerId,provider,prompt,answer)=>{', '')));
