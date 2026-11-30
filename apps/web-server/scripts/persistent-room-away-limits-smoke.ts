@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { chromium } from "playwright";
 import { SMOKE_AUTH_TOKEN, putRunWithoutAsking } from "./smoke-server-process.js";
-import { AFTER_TOOL_TEXT, assert, baseUrl, createRoom, DRIP_EVERY_MS, DRIP_MARKER, endFailingCase, FAILING_MARKER, FAST_ANSWER_CHUNKS, type Frame, type GatewayRequest, gatewayRequests, getStatus, getThread, putThread, QUIET_MARKER, reportDetachedFailure, requestJson, SILENT_TOOL_MARKER, SILENT_TOOL_SECONDS, SLOW_ANSWER_CHUNKS, SLOW_MARKER, startDetachedServer, stopDetachedServer, tempHome, waitDetached, waitUntil, WsHarness } from "./persistent-room-detached-turn-setup.js";
+import { AFTER_TOOL_TEXT, assert, baseUrl, createRoom, DRIP_EVERY_MS, DRIP_MARKER, endFailingCase, FAILING_MARKER, FAST_ANSWER_CHUNKS, type Frame, type GatewayRequest, gatewayRequests as allGatewayRequests, setSuggestionResponse, getStatus, getThread, putThread, QUIET_MARKER, reportDetachedFailure, requestJson, SILENT_TOOL_MARKER, SILENT_TOOL_SECONDS, SLOW_ANSWER_CHUNKS, SLOW_MARKER, startDetachedServer, stopDetachedServer, tempHome, waitDetached, waitUntil, WsHarness } from "./persistent-room-detached-turn-setup.js";
 
 // The limits of a turn that runs while nobody is in the room
 // (room-live-sessions.ts), on the detached-turn rig with both windows
@@ -73,10 +73,13 @@ async function settled(roomId: string, conversationId: string, label: string, op
 	return { reason: String(status.activeThread?.activeTurn?.lastTerminalReason ?? ""), items: (await getThread(roomId, conversationId)).items ?? [] };
 }
 
-const played = (tag: string, afterTool = false): GatewayRequest | undefined => gatewayRequests.find((row) => row.played === tag && row.afterTool === afterTool);
-const slowRequestAfter = (from: number): GatewayRequest | undefined => gatewayRequests.slice(from).find((row) => row.slow);
+const chatRequests = () => allGatewayRequests.filter((request) => !request.suggestion);
+
+const played = (tag: string, afterTool = false): GatewayRequest | undefined => chatRequests().find((row) => row.played === tag && row.afterTool === afterTool);
+const slowRequestAfter = (from: number): GatewayRequest | undefined => chatRequests().slice(from).find((row) => row.slow);
 
 try {
+	setSuggestionResponse('["Ask another question"]');
 	await startDetachedServer({ silenceMs: SILENCE_MS, limitMs: LIMIT_MS });
 	const workspaceRoot = path.join(tempHome, "away-workspace");
 	fs.mkdirSync(workspaceRoot, { recursive: true, mode: 0o700 });
@@ -149,14 +152,14 @@ try {
 		queued.ws.close();
 		await waitDetached(queued.roomId, "queued");
 		const { reason, items } = await settled(queued.roomId, queued.conversationId, "queued");
-		const callsAfterStop = gatewayRequests.length;
+		const callsAfterStop = chatRequests().length;
 		assert(reason === "failed" && awayLines(items).length === 1 && awayLines(items)[0].failure === "away-no-progress", `the turn is stopped by the silence window, got ${reason}, ${JSON.stringify(items)}`);
 		assert(!items.some((item) => item.kind === "user" && item.text === message.text), `the queued message is not in the conversation, got ${JSON.stringify(items)}`);
 		const reopened = await WsHarness.connect(queued.roomId, queued.conversationId);
 		const ready = reopened.frames[await reopened.waitFor((frame) => frame.type === "ready", "queued: the room opens again")];
 		assert(JSON.stringify(ready?.held) === JSON.stringify([message]), `the room lists the queued message as held, got ${JSON.stringify(ready?.held)}`);
 		const status = await getStatus(queued.roomId);
-		assert(status.activeThread?.inFlight !== true && gatewayRequests.length === callsAfterStop, `opening the room sends nothing by itself, got in flight ${status.activeThread?.inFlight}, ${gatewayRequests.length - callsAfterStop} new model calls`);
+		assert(status.activeThread?.inFlight !== true && chatRequests().length === callsAfterStop, `opening the room sends nothing by itself, got in flight ${status.activeThread?.inFlight}, ${chatRequests().length - callsAfterStop} new model calls`);
 		reopened.close();
 		await settled(queued.roomId, queued.conversationId, "queued, closed again");
 		console.log("ok 1c a message queued for an answer an away limit stops is held, and nothing sends it");
@@ -165,7 +168,7 @@ try {
 	// --- 2. Progress: a chunk every 600 ms, for more than three silence windows.
 	{
 		const steady = await openRoom("Away Steady Room");
-		const from = gatewayRequests.length;
+		const from = chatRequests().length;
 		steady.ws.send({ type: "prompt", id: "awaysteady2", text: `Write steadily. ${SLOW_MARKER}` });
 		await steady.ws.waitFor(isFirstDelta, "steady: first delta");
 		steady.ws.close();
@@ -230,13 +233,13 @@ try {
 	// --- 5 and 6, side by side: a watched turn, and one stepped back into, each held silent past both windows.
 	{
 		const watched = await openRoom("Away Watched Room");
-		const watchedFrom = gatewayRequests.length;
+		const watchedFrom = chatRequests().length;
 		watched.ws.send({ type: "prompt", id: "awaywatched5", text: `Think quietly while I watch. ${SLOW_MARKER}` });
 		await watched.ws.waitFor(isFirstDelta, "watched: first delta");
 		const watchedRequest = slowRequestAfter(watchedFrom)!;
 
 		const back = await openRoom("Away Back Room");
-		const backFrom = gatewayRequests.length;
+		const backFrom = chatRequests().length;
 		back.ws.send({ type: "prompt", id: "awayback6", text: `Think quietly until I come back. ${SLOW_MARKER}` });
 		await back.ws.waitFor(isFirstDelta, "back: first delta");
 		const backRequest = slowRequestAfter(backFrom)!;
@@ -312,11 +315,11 @@ try {
 					assert(shown.cause === cause && shown.next === next && shown.buttons === "Try again", `${room.name}, ${visit}: the line word for word with Try again, got ${JSON.stringify(shown)}`);
 				}
 				const sentBefore = promptsSent.length;
-				const requestsBefore = gatewayRequests.length;
+				const requestsBefore = chatRequests().length;
 				await newest().getByRole("button", { name: "Try again" }).click();
 				await waitUntil(() => promptsSent.slice(sentBefore).some((text) => text.trim() === room.prompt), `${room.name}: Try again sends the message again, got ${JSON.stringify(promptsSent.slice(sentBefore))}`, 15_000);
 				await page.getByText(FAST_ANSWER_CHUNKS.join("")).first().waitFor({ timeout: 20_000 });
-				const again = gatewayRequests.slice(requestsBefore).find((row) => !row.played);
+				const again = chatRequests().slice(requestsBefore).find((row) => !row.played);
 				assert(again, `${room.name}: the message went to the model again`);
 				if (room.tag.startsWith(SILENT_TOOL_MARKER)) {
 					assert(again.roles.lastIndexOf("tool") >= 0 && again.roles.lastIndexOf("tool") < again.roles.lastIndexOf("user"), `the command the stopped turn finished is still in what the model is sent, got ${again.roles.join(",")}`);
@@ -395,7 +398,7 @@ try {
 				const lineBefore = await shownLine();
 				const draft = "A draft this press leaves alone.";
 				await composer.fill(draft);
-				const requestsBefore = gatewayRequests.length;
+				const requestsBefore = chatRequests().length;
 				await pressTryAgain();
 				await pressTryAgain();
 				const lineHeld = await shownLine();
@@ -403,7 +406,7 @@ try {
 				early.open();
 				await page.getByText(FAST_ANSWER_CHUNKS.join("")).first().waitFor({ timeout: 20_000 });
 				await settled(early.roomId, early.conversationId, "early room after Try again", { windowIn: true });
-				const asked = gatewayRequests.slice(requestsBefore).filter((row) => !row.played);
+				const asked = chatRequests().slice(requestsBefore).filter((row) => !row.played);
 				assert(asked.length === 1 && (await composer.inputValue()) === draft, `pressed twice before the room opened, the message goes once and the box stays, got ${asked.length} model calls, box ${JSON.stringify(await composer.inputValue())}`);
 				console.log("ok 9 a Try again pressed before the room's connection opens sends the message once it has, with the screen as it was until then");
 			}
@@ -411,7 +414,7 @@ try {
 			// The same press, and the person leaves before the room opens: it ends with the visit, and coming back sends nothing by itself.
 			{
 				const left = await heldRoom("Away Left Room", awayThread, { slowClose: true });
-				const requestsBefore = gatewayRequests.length;
+				const requestsBefore = chatRequests().length;
 				const promptsBefore = promptsSent.length;
 				await pressTryAgain();
 				await page.getByRole("button", { name: "Rooms", exact: true }).click();
@@ -422,7 +425,7 @@ try {
 				await newest().waitFor({ timeout: 15_000 });
 				await composer.fill("Nothing went by itself.");
 				await page.locator('.send-btn:enabled[title="Send"]').first().waitFor({ timeout: 15_000 });
-				assert((await shownLine()).buttons === "Try again" && promptsSent.length === promptsBefore && (await getStatus(left.roomId)).activeThread?.inFlight !== true && gatewayRequests.length === requestsBefore, `the press did not outlive the visit, got ${JSON.stringify(promptsSent.slice(promptsBefore))}`);
+				assert((await shownLine()).buttons === "Try again" && promptsSent.length === promptsBefore && (await getStatus(left.roomId)).activeThread?.inFlight !== true && chatRequests().length === requestsBefore, `the press did not outlive the visit, got ${JSON.stringify(promptsSent.slice(promptsBefore))}`);
 				console.log("ok 10 a press still waiting ends when the person leaves the room");
 			}
 
