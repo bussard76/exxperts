@@ -101,9 +101,12 @@ const sessionEndsLog = path.join(tempRoot, "session-ends.log");
 const SESSION_ENDS_HOOK = `data:text/javascript;base64,${Buffer.from([
 	`import fs from "node:fs";`,
 	`import { registerSessionResourceCleanup } from ${JSON.stringify(import.meta.resolve("@exxeta/exxperts-ai"))};`,
-	`registerSessionResourceCleanup((id) => { if (id) fs.appendFileSync(process.env.SMOKE_SESSION_ENDS_LOG, JSON.stringify({ id, at: Date.now() }) + "\\n"); });`,
+	`import { SessionManager } from ${JSON.stringify(import.meta.resolve("@exxeta/exxperts-runtime"))};`,
+	`const workers = new Set(); const original = SessionManager.inMemory;`,
+	`SessionManager.inMemory = function (...args) { const manager = original.apply(this, args); if (new Error().stack?.includes("persistent-agent-worker-runtime")) workers.add(manager.getSessionId()); return manager; };`,
+	`registerSessionResourceCleanup((id) => { if (id) fs.appendFileSync(process.env.SMOKE_SESSION_ENDS_LOG, JSON.stringify({ id, at: Date.now(), worker: workers.has(id) }) + "\\n"); });`,
 ].join("\n")).toString("base64")}`;
-const sessionEnds = (): Array<{ id: string; at: number }> => (fs.existsSync(sessionEndsLog) ? fs.readFileSync(sessionEndsLog, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []);
+const sessionEnds = (): Array<{ id: string; at: number }> => (fs.existsSync(sessionEndsLog) ? fs.readFileSync(sessionEndsLog, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)).filter((entry) => !entry.worker) : []);
 
 // --- The gateway plays the model: each leg makes its scripted calls, then it answers in words.
 type Call = { name: string; arguments: Record<string, unknown> };
@@ -119,6 +122,15 @@ const gateway = http.createServer((req, res) => {
 	req.on("end", () => {
 		const parsed = JSON.parse(body || "{}");
 		const messages: any[] = Array.isArray(parsed.messages) ? parsed.messages : [];
+		const suggestion = messages.some((message) => (message.role === "system" || message.role === "developer") && JSON.stringify(message.content).includes("Generate next prompt suggestions"));
+		if (suggestion) {
+			const base = { id: "cmpl_suggestion", object: "chat.completion.chunk", created: Math.floor(Date.now() / 1000), model: String(parsed.model ?? MODEL.model) };
+			res.writeHead(200, { "content-type": "text/event-stream" });
+			res.write(sseChunk({ ...base, choices: [{ index: 0, delta: { content: '["Ask another question"]' }, finish_reason: null }] }));
+			res.write(sseChunk({ ...base, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 150, completion_tokens: 12, total_tokens: 162 } }));
+			res.end("data: [DONE]\n\n");
+			return;
+		}
 		const userAt = messages.map((message) => message?.role).lastIndexOf("user");
 		const after = messages.slice(userAt + 1);
 		requests.push({ userTexts: messages.filter((message) => message?.role === "user").map((message) => textOf(message.content)), toolResults: after.filter((message) => message?.role === "tool").map((message) => textOf(message.content)), tools: (parsed.tools ?? []).map((tool: any) => String(tool?.function?.name ?? "")), mcpDescription: String((parsed.tools ?? []).find((tool: any) => tool?.function?.name === "mcp")?.function?.description ?? ""), at: Date.now() });
@@ -1094,6 +1106,8 @@ try {
 		console.log("ok 8 Linear's own tool: Stop, silence and progress forever end its call with a cancel, and progress keeps one alive");
 	}
 
+	const endRecords = fs.readFileSync(sessionEndsLog, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+	assert(endRecords.some((entry) => entry.worker) && endRecords.some((entry) => !entry.worker), "worker and conversation session ends were both observed and classified");
 	console.log("connector-call-stop-smoke: OK");
 } catch (error) {
 	console.error(serverOutput.join("").slice(-4000));

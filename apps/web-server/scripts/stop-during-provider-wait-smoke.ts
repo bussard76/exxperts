@@ -58,6 +58,16 @@ const gateway = http.createServer((req, res) => {
 			res.writeHead(404).end();
 			return;
 		}
+		const parsed = JSON.parse(raw || "{}");
+		const suggestion = (parsed.messages ?? []).some((message: any) => (message.role === "system" || message.role === "developer") && JSON.stringify(message.content).includes("Generate next prompt suggestions"));
+		if (suggestion) {
+			const base = { id: "cmpl_suggestion", object: "chat.completion.chunk", created: Math.floor(Date.now() / 1000), model: String(parsed.model ?? "room-model") };
+			res.writeHead(200, { "content-type": "text/event-stream" });
+			res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: { content: '["Ask another question"]' }, finish_reason: null }] })}\n\n`);
+			res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 100, completion_tokens: 5, total_tokens: 105 } })}\n\n`);
+			res.end("data: [DONE]\n\n");
+			return;
+		}
 		requestTimes.push(Date.now());
 		const refusal = refusals.shift();
 		if (refusal) {

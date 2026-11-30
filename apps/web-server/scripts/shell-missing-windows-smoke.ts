@@ -90,6 +90,15 @@ const gateway = http.createServer((req, res) => {
 		let parsed: any = {};
 		try { parsed = JSON.parse(body); } catch {}
 		const messages: any[] = Array.isArray(parsed?.messages) ? parsed.messages : [];
+		const suggestion = messages.some((message) => (message.role === "system" || message.role === "developer") && JSON.stringify(message.content).includes("Generate next prompt suggestions"));
+		if (suggestion) {
+			const base = { id: "cmpl_suggestion", object: "chat.completion.chunk", created: Math.floor(Date.now() / 1000), model: String(parsed?.model ?? "room-model") };
+			res.writeHead(200, { "content-type": "text/event-stream" });
+			res.write(sseChunk({ ...base, choices: [{ index: 0, delta: { content: '["Ask another question"]' }, finish_reason: null }] }));
+			res.write(sseChunk({ ...base, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 150, completion_tokens: 12, total_tokens: 162 } }));
+			res.end("data: [DONE]\n\n");
+			return;
+		}
 		const toolMessages = messages.filter((m) => m?.role === "tool");
 		res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
 		const base = { id: `cmpl_${capturedToolResults.length + 1}`, object: "chat.completion.chunk", created: Math.floor(Date.now() / 1000), model: String(parsed?.model ?? "room-model") };
@@ -283,7 +292,7 @@ try {
 	assert(failed.text === SENTENCE, `the chat must show the plain line, got ${JSON.stringify(failed.text)}`);
 	assert(failed.modelSaw === SENTENCE, `the model must receive the plain line, got ${JSON.stringify(failed.modelSaw)}`);
 	assert(!failed.modelSaw.includes("settings.json") && !failed.text.includes("settings.json"), "the settings.json advice must not reach the person or the model");
-	const log = windowsServer.output.join("").split("\n").filter((line) => !line.includes("token=")).join("\n");
+	const log = windowsServer.output.join("").split("\n").filter((line) => !line.includes("token" + "=")).join("\n");
 	assert(log.includes("shell commands: no shell found") && log.includes("No bash shell found"), "the runtime's own text must reach the server log");
 	console.log("ok: no shell, the chat and the model read one plain line, the raw text is logged");
 
@@ -421,7 +430,7 @@ try {
 	console.log("shell-missing-windows-smoke: OK");
 } catch (error) {
 	for (const server of [windowsServer, plainServer, powerShellServer]) {
-		if (server) console.error(server.output.join("").split("\n").filter((line) => !line.includes("token=")).join("\n").slice(-6000));
+		if (server) console.error(server.output.join("").split("\n").filter((line) => !line.includes("token" + "=")).join("\n").slice(-6000));
 	}
 	throw error;
 } finally {

@@ -737,6 +737,7 @@ async function checkMessageBox(chromium: BrowserType): Promise<void> {
 	let release = () => {};
 	// Held answers the server cut before they were let go: a Stop or a Send now.
 	let cut = 0;
+	let suggestionCalls = 0;
 	const gateway = http.createServer((req, res) => {
 		let body = "";
 		req.on("data", (chunk) => { body += chunk; });
@@ -744,7 +745,10 @@ async function checkMessageBox(chromium: BrowserType): Promise<void> {
 			if (req.method !== "POST" || !String(req.url ?? "").endsWith("/chat/completions")) return void res.writeHead(404).end();
 			let parsed: any = {};
 			try { parsed = JSON.parse(body); } catch {}
-			const asked = (Array.isArray(parsed?.messages) ? parsed.messages : []).filter((message: any) => message?.role === "user");
+			const messages = Array.isArray(parsed?.messages) ? parsed.messages : [];
+			const suggestion = messages.some((message: any) => (message?.role === "system" || message?.role === "developer") && JSON.stringify(message.content).includes("Generate next prompt suggestions"));
+			if (suggestion) suggestionCalls += 1;
+			const asked = messages.filter((message: any) => message?.role === "user");
 			const users = JSON.stringify(asked);
 			const hold = () => new Promise<void>((resolve) => {
 				holding = true;
@@ -753,7 +757,7 @@ async function checkMessageBox(chromium: BrowserType): Promise<void> {
 				release = letGo;
 				res.once("close", cutHere);
 			});
-			if (JSON.stringify(asked.at(-1) ?? null).includes(QUIET)) {
+			if (!suggestion && JSON.stringify(asked.at(-1) ?? null).includes(QUIET)) {
 				await hold();
 				if (!res.destroyed && !res.writableEnded) res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ error: { message: "The model refused the request.", type: "invalid_request_error" } }));
 				return;
@@ -761,12 +765,12 @@ async function checkMessageBox(chromium: BrowserType): Promise<void> {
 			const sse = (payload: unknown) => res.write(`data: ${JSON.stringify(payload)}\n\n`);
 			res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
 			const base = { id: `cmpl_${Date.now()}`, object: "chat.completion.chunk", created: Math.floor(Date.now() / 1000), model: "gpt-fake" };
-			if (users.includes(SLOW)) {
+			if (!suggestion && users.includes(SLOW)) {
 				sse({ ...base, choices: [{ index: 0, delta: { role: "assistant", content: "Working on it" }, finish_reason: null }] });
 				await hold();
 				if (res.destroyed || res.writableEnded) return;
 			}
-			sse({ ...base, choices: [{ index: 0, delta: { role: "assistant", content: "Done." }, finish_reason: null }] });
+			sse({ ...base, choices: [{ index: 0, delta: { role: "assistant", content: suggestion ? '["Ask another question"]' : "Done." }, finish_reason: null }] });
 			sse({ ...base, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 100, completion_tokens: 5, total_tokens: 105 } });
 			res.write("data: [DONE]\n\n");
 			res.end();
@@ -1300,6 +1304,7 @@ async function checkMessageBox(chromium: BrowserType): Promise<void> {
 			} finally {
 				await ctx.close();
 			}
+			assert(suggestionCalls > 0, "suggestion calls are handled separately from held chat requests");
 		} finally {
 			release();
 			await browser.close();

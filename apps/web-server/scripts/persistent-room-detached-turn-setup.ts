@@ -12,11 +12,11 @@ import { waitEvery } from "./smoke-wait.js";
 // OpenAI-compatible SSE gateway, a server on the smoke's own home, and the
 // websocket harness. What the run proves is in persistent-room-detached-turn-smoke.ts.
 
-export const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), "exxperts-detached-turn-home-"));
+export const tempHome = process.env.T24_OBSERVATION_HOME ?? fs.mkdtempSync(path.join(os.tmpdir(), "exxperts-detached-turn-home-"));
 export const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 export const webServerDir = path.resolve(scriptDir, "..");
 export const repoRoot = path.resolve(webServerDir, "..", "..");
-export const port = await freePort();
+export const port = process.env.T24_OBSERVATION_PORT ? Number(process.env.T24_OBSERVATION_PORT) : await freePort();
 export const baseUrl = `http://127.0.0.1:${port}`;
 export const agentDir = path.join(tempHome, ".exxperts", "agent");
 export const productAppRoot = path.join(tempHome, ".exxperts", "app");
@@ -24,6 +24,8 @@ export const productAppRoot = path.join(tempHome, ".exxperts", "app");
 export const SLOW_MARKER = "SLOW_STREAM_MARKER";
 export const HANG_MARKER = "HANG_STREAM_MARKER";
 export const BIG_MARKER = "BIG_STREAM_MARKER";
+export const MULTIPART_MARKER = "MULTIPART_SUGGESTION_MARKER";
+export const EMPTY_MARKER = "EMPTY_SUGGESTION_MARKER";
 // A slow, big or hanging stream sends its first chunk and then each later one
 // only when the smoke releases it (GatewayRequest.release), so a section
 // holds the turn mid-cook exactly as long as it binds, replays and leaves.
@@ -101,6 +103,9 @@ export function assert(condition: unknown, message: string): asserts condition {
 // ---------------------------------------------------------------------------
 export type GatewayRequest = {
 	model: string;
+	syntheticBackground?: boolean;
+	suggestion?: boolean;
+	request?: { messages: any[]; maxTokens: number; tools: unknown };
 	/** The away-limits case it played (`QUIET_STREAM_MARKER:a`), and when it came and was aborted (epoch ms). */
 	played?: string;
 	/** The model call after a tool's result. */
@@ -120,6 +125,22 @@ export type GatewayRequest = {
 	fail: () => void;
 };
 export const gatewayRequests: GatewayRequest[] = [];
+export async function syncObservationGateway(): Promise<void> {
+ if (!process.env.T24_OBSERVATION_CHILD) return;
+ await new Promise<void>((resolve, reject) => {
+  const timer = setTimeout(() => { process.off("message", onMessage); reject(Error("gateway observation sync timed out")); }, 5000);
+  const onMessage = (message: any) => {
+   if (message?.kind !== "gatewaySynced") return;
+   clearTimeout(timer); process.off("message", onMessage); resolve();
+  };
+  process.on("message", onMessage);
+  process.send!({ kind: "gatewaySync" });
+ });
+}
+export let suggestionResponse: string | undefined;
+export function setSuggestionResponse(value: string): void { suggestionResponse = value; }
+export let holdSuggestionResponse = false;
+export function setHoldSuggestionResponse(value: boolean): void { holdSuggestionResponse = value; }
 
 /** Lets every held stream run to its end. */
 export function releaseHeldStreams(): void {
@@ -143,18 +164,21 @@ export const gateway = http.createServer((req, res) => {
 		const model = String(parsed?.model ?? "");
 		const messages: any[] = Array.isArray(parsed?.messages) ? parsed.messages : [];
 		const roles = messages.map((message) => String(message?.role ?? ""));
-		if (body.includes(REMEMBER_MARKER)) {
+		const suggestion = suggestionResponse !== undefined && messages.some((message) => textOf(message.content).includes("Generate next prompt suggestions"));
+		if (!suggestion && body.includes(REMEMBER_MARKER)) {
 			void answerRemember(model, res);
 			return;
 		}
-		if (playAwayLimitCase(model, messages, roles, res)) return;
+		if (!suggestion && playAwayLimitCase(model, messages, roles, res)) return;
 		const slow = body.includes(SLOW_MARKER);
 		const hang = body.includes(HANG_MARKER);
 		const big = body.includes(BIG_MARKER);
-		const chunks = hang ? HANG_ANSWER_CHUNKS : big ? BIG_ANSWER_CHUNKS : slow ? SLOW_ANSWER_CHUNKS : FAST_ANSWER_CHUNKS;
-		let allowed = slow || hang || big ? 1 : chunks.length;
+		const multipart = !suggestion && body.includes(MULTIPART_MARKER);
+		const empty = !suggestion && body.includes(EMPTY_MARKER);
+		const chunks = suggestion ? [suggestionResponse!] : empty ? [""] : multipart ? ["After the tool."] : hang ? HANG_ANSWER_CHUNKS : big ? BIG_ANSWER_CHUNKS : slow ? SLOW_ANSWER_CHUNKS : FAST_ANSWER_CHUNKS;
+		let allowed = suggestion && holdSuggestionResponse ? 0 : slow || hang || big ? 1 : chunks.length;
 		const record: GatewayRequest = {
-			model, roles, startedAt: Date.now(), slow: slow || big, hang, aborted: false, finished: false, sent: 0,
+			model, roles, ...(process.env.T24_OBSERVATION_HOME && body.includes("Prepare a short fictional summary.") ? { syntheticBackground: true } : {}), ...(suggestion ? { suggestion: true, request: { messages, maxTokens: parsed.max_completion_tokens ?? parsed.max_tokens, tools: parsed.tools } } : {}), startedAt: Date.now(), slow: slow || big, hang, aborted: false, finished: false, sent: 0,
 			release: (count) => {
 				allowed = count === undefined ? chunks.length : Math.min(chunks.length, allowed + count);
 				writeNext();
@@ -163,10 +187,24 @@ export const gateway = http.createServer((req, res) => {
 		};
 		gatewayRequests.push(record);
 		res.on("close", () => { if (!res.writableFinished) { record.aborted = true; record.abortedAt = Date.now(); } });
+		if (suggestion && suggestionResponse === "SYNTHETIC_SUGGESTION_FAILURE") {
+			record.finished = true;
+			res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ error: { type: "synthetic_failure", message: "PRIVATE_SUGGESTION_PROVIDER_ERROR" } }));
+			return;
+		}
 
 		res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
 		const base = { id: `cmpl_${gatewayRequests.length}`, object: "chat.completion.chunk", created: Math.floor(Date.now() / 1000), model };
 		res.write(sseChunk({ ...base, choices: [{ index: 0, delta: { role: "assistant", content: "" }, finish_reason: null }] }));
+		if (multipart && !roles.includes("tool")) {
+			res.write(sseChunk({ ...base, choices: [{ index: 0, delta: { content: "Before the tool. " }, finish_reason: null }] }));
+			res.write(sseChunk({ ...base, choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "call_multipart", type: "function", function: { name: "bash", arguments: JSON.stringify({ command: "printf synthetic-tool-output" }) } }] }, finish_reason: null }] }));
+			res.write(sseChunk({ ...base, choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] }));
+			res.write("data: [DONE]\n\n");
+			record.finished = true;
+			res.end();
+			return;
+		}
 		let index = 0;
 		function writeNext(): void {
 			if (record.aborted || record.finished || res.destroyed) return;
@@ -180,7 +218,7 @@ export const gateway = http.createServer((req, res) => {
 			res.write(sseChunk({
 				...base,
 				choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-				usage: { prompt_tokens: 120, completion_tokens: 30, total_tokens: 150 },
+				usage: { prompt_tokens: 120, completion_tokens: empty ? 0 : 30, total_tokens: empty ? 120 : 150 },
 			}));
 			res.write("data: [DONE]\n\n");
 			record.finished = true;
@@ -219,6 +257,8 @@ function playAwayLimitCase(model: string, messages: any[], roles: string[], res:
 		found = PLAYED_ONCE.exec(asked.slice(found.index + found[0].length));
 	}
 	if (!found) return false;
+	// Let the multipart script play after the controlled retry has been released.
+	if (found[1] === FAILING_MARKER && playedTags.has(found[0]) && !failingTags.has(found[0]) && textOf(messages[lastUser].content).includes(MULTIPART_MARKER)) return false;
 	const afterTool = roles.slice(lastUser + 1).includes("tool");
 	// The first call for a tag plays it; a call after its tool's result goes on with it; the message sent again answers at once.
 	const fresh = !playedTags.has(found[0]) || (afterTool && found[1] !== DEAF_TOOL_MARKER && found[1] !== DEAF_READ_MARKER) || (found[1] === FAILING_MARKER && failingTags.has(found[0]));
@@ -384,11 +424,11 @@ export class WsHarness {
 		socket.addEventListener("close", () => { this.closed = true; });
 	}
 
-	static async connect(persistentAgentId: string, conversationId: string, options: { reattach?: boolean; extraParams?: string } = {}): Promise<WsHarness> {
+	static async connect(persistentAgentId: string, conversationId: string, options: { reattach?: boolean; extraParams?: string; modelProvider?: string; model?: string } = {}): Promise<WsHarness> {
 		// The reattach capability rides every connect by default, like the real
 		// client; `reattach: false` impersonates an older bundle.
 		const reattachParam = options.reattach === false ? "" : "&reattach=1";
-		const socket = new WebSocketImpl(`ws://127.0.0.1:${port}/ws?persistentAgentId=${persistentAgentId}&conversationId=${conversationId}&modelProvider=openai-compatible&model=room-model${reattachParam}${options.extraParams ?? ""}`, { headers: { ...SMOKE_AUTH_HEADERS } });
+		const socket = new WebSocketImpl(`ws://127.0.0.1:${port}/ws?persistentAgentId=${persistentAgentId}&conversationId=${conversationId}&modelProvider=${options.modelProvider ?? "openai-compatible"}&model=${options.model ?? "room-model"}${reattachParam}${options.extraParams ?? ""}`, { headers: { ...SMOKE_AUTH_HEADERS } });
 		const harness = new WsHarness(socket);
 		openedSockets.push(harness);
 		await new Promise<void>((resolve, reject) => {
@@ -405,6 +445,8 @@ export class WsHarness {
 	close(): void {
 		try { this.socket.close(); } catch {}
 	}
+
+	get isOpen(): boolean { return this.socket.readyState === WebSocketImpl.OPEN; }
 
 	async waitFor(predicate: (frame: Frame) => boolean, label: string, fromIndex = 0, timeoutMs = 25_000): Promise<number> {
 		const deadline = Date.now() + timeoutMs;
@@ -469,7 +511,9 @@ export const serverOutput: string[] = [];
 export const expectedText = SLOW_ANSWER_CHUNKS.join("").trim();
 
 /** Starts the gateway and the server on the smoke's own home, with the away limits' test overrides. */
-export async function startDetachedServer(limits: AwayLimitOverrides = { silenceMs: DETACHED_SILENCE_OVERRIDE_MS, limitMs: DETACHED_LIMIT_OVERRIDE_MS }, options: { env?: NodeJS.ProcessEnv; moreModels?: string[] } = {}): Promise<void> {
+export async function startDetachedServer(limits: AwayLimitOverrides = { silenceMs: DETACHED_SILENCE_OVERRIDE_MS, limitMs: DETACHED_LIMIT_OVERRIDE_MS }, optionsOrModel: { env?: NodeJS.ProcessEnv; moreModels?: string[] } | string = {}, customProvider = false, prepareOnly = false): Promise<void> {
+	const options = typeof optionsOrModel === "string" ? {} : optionsOrModel;
+	const maintenanceModel = typeof optionsOrModel === "string" ? optionsOrModel : "room-model";
 	const more = (options.moreModels ?? []).map((id) => ({ id, name: id, contextWindow: 128000, maxTokens: 16384 }));
 	await new Promise<void>((resolve) => gateway.listen(0, "127.0.0.1", resolve));
 	const gatewayPort = (gateway.address() as AddressInfo).port;
@@ -487,15 +531,17 @@ export async function startDetachedServer(limits: AwayLimitOverrides = { silence
 					models: [
 						{ id: "room-model", name: "Room Model", contextWindow: 128000, maxTokens: 16384 },
 						...more,
+						{ id: "suggest-model", name: "Suggestion Model", contextWindow: 128000, maxTokens: 16384 },
 					],
 				},
+				...(customProvider ? { "synthetic-custom": { name: "Synthetic Custom", baseUrl: `http://127.0.0.1:${gatewayPort}/v1`, api: "openai-completions", models: [{ id: "custom-chat", name: "Custom Chat", contextWindow: 128000, maxTokens: 16384 }, { id: "custom-suggest", name: "Custom Suggestion", contextWindow: 128000, maxTokens: 16384 }] } } : {}),
 			},
 		}, null, 2),
 		{ mode: 0o600 },
 	);
 	fs.writeFileSync(
 		path.join(agentDir, "auth.json"),
-		JSON.stringify({ "openai-compatible": { type: "api_key", key: "synthetic-detached-turn-key" } }, null, 2),
+		JSON.stringify({ "openai-compatible": { type: "api_key", key: "synthetic-detached-turn-key" }, ...(customProvider ? { "synthetic-custom": { type: "api_key", key: "synthetic-custom-key" } } : {}) }, null, 2),
 		{ mode: 0o600 },
 	);
 	fs.writeFileSync(
@@ -505,12 +551,14 @@ export async function startDetachedServer(limits: AwayLimitOverrides = { silence
 			providerId: "openai-compatible",
 			label: "Synthetic SSE Gateway",
 			roomModels: [{ modelId: "room-model", label: "Room Model" }, ...more.map(({ id }) => ({ modelId: id, label: id }))],
-			maintenanceModel: "room-model",
+			maintenanceModel,
 		}, null, 2),
 		{ mode: 0o600 },
 	);
 	fs.writeFileSync(path.join(productAppRoot, "persistent-agent-ai-profile.json"), JSON.stringify({ profileId: "openai-compatible" }, null, 2), { mode: 0o600 });
+	if (customProvider) fs.writeFileSync(path.join(productAppRoot, "custom-ai-profiles.json"), JSON.stringify({ version: 1, profiles: [{ id: "custom-synthetic-custom", providerId: "synthetic-custom", label: "Synthetic Custom", roomModels: ["custom-chat"], learnModel: "custom-suggest", reviewMemoryModel: "custom-suggest" }] }), { mode: 0o600 });
 
+	if (prepareOnly) return;
 	await spawnDetachedServer(limits, options.env);
 }
 
@@ -536,9 +584,13 @@ export function reportDetachedFailure(error: unknown): void {
 	process.exitCode = 1;
 }
 
+export function closeDetachedSockets(): void {
+	for (const socket of openedSockets) socket.close();
+}
+
 /** Closes every socket the part opened, stops the server and the gateway, and removes the home after a pass. */
 export async function stopDetachedServer(): Promise<void> {
-	for (const socket of openedSockets) socket.close();
+	closeDetachedSockets();
 	await stopSmokeServer(server ?? undefined);
 	gateway.close();
 	if (process.exitCode == null || process.exitCode === 0) {

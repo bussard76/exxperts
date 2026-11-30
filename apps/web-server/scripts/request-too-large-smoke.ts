@@ -60,7 +60,7 @@ try {
 		assert(tries[0]!.pictures === read && tries[1]!.pictures < read && tries[1]!.pictures > 0, `${label}: some of the pictures are left out, got ${shape(refused)}`);
 		assert(refused.frames.filter((frame) => frame.event?.type === "agent_end").length === 1, `${label}: the message ends once`);
 		assert(tries[0]!.key === "Bearer synthetic-key" && tries[1]!.key === tries[0]!.key, `${label}: the same key pays for the send-again`);
-		const rows = rooms.usageRows(room.id);
+		const rows = rooms.usageRows(room.id).filter((row) => row.kind !== "suggestions");
 		const answered = gateway.requests.slice(roomStart).filter((request) => !request.refused).length;
 		assert(rows.length === answered, `${label}: each answered request has its usage row, got ${rows.length} for ${answered}`);
 		const keys = (row: any) => JSON.stringify({ agent: row.agent, persona: row.persona, kind: row.kind, provider: row.provider, model: row.model });

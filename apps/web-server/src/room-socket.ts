@@ -137,6 +137,7 @@
  *                        by a newer connection for the same room)
  */
 
+import { randomUUID } from "node:crypto";
 import { estimateTokens, estimateTokensFromChars } from "./token-estimate.js";
 import { createAgentSession, getAgentDir, DefaultResourceLoader, SessionManager } from "@exxeta/exxperts-runtime";
 import { RoomBox } from "./room-box/box-session.js";
@@ -218,6 +219,7 @@ import { STOP_CUT_ANSWER_SENTENCE, trackLiveConnection, STOP_QUESTIONS_SENTENCE,
 import { REPO_ROOT, roomLock, roomLockBusyInstruction, roomLockBusyStatus } from "./server-install-root.js";
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { readAppVersion } from "./whats-new.js";
 import { persistentAgentInstallationSection } from "./persistent-agent-constitution.js";
 import { answersFor, askedByOf, askerOf, type Asker, authorOfPerson, createRoomSocket, itemsShownTo, DETACHED_TURN_LIMIT_MS, DETACHED_TURN_SILENCE_MS, detachedCookingRooms, type DetachedCookingTurnHandle, detachedCookingTurnHandles, OVERFLOW_RECOVERY_CEILING_MS, type PageFrame, pagePerson, type PersistentRoomLiveSession, persistentRoomLiveSessions, questionFor, REATTACH_REPLAY_CAP_BYTES, reattachBufferProbe, ROOM_HOST_ENDED, roomQuietSpell, SWITCH_WHILE_ANSWERING_MESSAGE, TEST_INTROSPECTION_ENABLED, roomHosts, type RoomHost, type RoomPage, type RoomPerson, type RoomSocket, type ScheduledAnswer, type ScheduledAsk, sendersFrame } from "./room-live-sessions.js";
@@ -235,6 +237,24 @@ import { CONSULT_TRIGGER_PROMPT, consultModelWindow, resolveConsultModel, resolv
 import { resolveLibrarySkillManifest, skillLibraryFingerprint } from "./skills-library.js";
 import { roomSkillFolders } from "./skills-executable.js";
 import { logProviderCallFailed, recordUsage, recordWorkerUsage, safeConversationId } from "./usage-recording.js";
+import { getAvailablePersistentAgentAiProfiles } from "./persistent-agent-ai-profiles.js";
+import { stripProviderSearchFromModel } from "../../../pi-package/extensions/web-search/native-provider-search.js";
+
+const thinkingSweepLab = (() => {
+	const { THINKING_SWEEP_LAB: enabled, THINKING_SWEEP_MARKER: marker, THINKING_SWEEP_MARKER_VALUE: value, THINKING_SWEEP_LOG: log, THINKING_SWEEP_HOSTS: hosts, NODE_OPTIONS: options, HOME: home } = process.env;
+	if (enabled === undefined && marker === undefined && value === undefined) return false;
+	try {
+		const recorder = pathToFileURL(path.join(REPO_ROOT, "apps/web-server/scripts/thinking-levels-sweep-recorder.mjs")).href;
+		const preload = `--import ${JSON.stringify(recorder)}`;
+		if (enabled !== "1" || !home || !marker || !path.isAbsolute(marker) || !value || !log || !hosts?.split(",").some((host) => host.trim()) || !options?.split(/\s+(?=--)/).includes(preload)) throw new Error();
+		const relative = path.relative(fs.realpathSync(home), fs.realpathSync(marker));
+		if (!relative || relative.startsWith(`..${path.sep}`) || relative === ".." || path.isAbsolute(relative) || fs.readFileSync(marker, "utf8") !== value) throw new Error();
+		fs.closeSync(fs.openSync(log, "a"));
+		return true;
+	} catch {
+		throw new Error("invalid thinking sweep lab configuration");
+	}
+})();
 
 // Rooms that were written before the current constitution template keep the
 // words they were scaffolded with until something re-renders them, and the only
@@ -250,6 +270,8 @@ import { logProviderCallFailed, recordUsage, recordWorkerUsage, safeConversation
 // unreadable is opened exactly as it is and catches up at a later open, and the
 // reason is said once per room per process rather than on every connect.
 const constitutionUpgradeOnOpenSaidFor = new Set<string>();
+const suggestionRuns = new Map<string, { answerId: string; leader: string; controller: AbortController }>();
+const suggestionVersions = new Map<string, object>();
 
 // Read once, when the server starts: an update restarts it.
 const PERSISTENT_ROOM_INSTALLATION_SECTION = persistentAgentInstallationSection({
@@ -760,6 +782,11 @@ app.get("/ws", { websocket: true, exposeHeadRoute: false }, async (socket, req) 
 	type PersistentWebTurnTerminalReason = "completed" | "cancelled" | "failed" | "disconnect_cancelled";
 	type ActivePersistentWebTurn = {
 		turnId: string;
+		answerId: string;
+		suggestionVersion: object;
+		answerCompleted?: boolean;
+		suggestionPrompt: string;
+		suggestionAnswer: string;
 		/** When the turn began (epoch ms), from the active-turn record. */
 		startedAt?: number;
 		terminalReason?: PersistentWebTurnTerminalReason;
@@ -1240,9 +1267,9 @@ app.get("/ws", { websocket: true, exposeHeadRoute: false }, async (socket, req) 
 	};
 	// Messages the person sent into the running answer, oldest first: the
 	// runtime takes all of them at its next check, in the order they came.
-	// `page`: the page that sent it, on a room socket.
-	// `who`: on a shared server, the person who sent it, whom the model is told of and the message is stamped with when taken.
-	let pendingSteers: { id: string; text: string; page?: RoomPage; who?: RoomPerson }[] = [];
+	// `page` and `who` retain the sender on a shared server.
+	const answerNoteKey = (): string => `${persistentAgentIdForSession}\u0000${persistentConversationId}`;
+	let pendingSteers: { id: string; text: string; page?: RoomPage; who?: RoomPerson; answerId: string; suggestionVersion: object }[] = [];
 	// The provider's own tools (its web search) running inside the message being written: a message sent meanwhile waits for them as for a step.
 	const providerToolsRunning = new Set<string>();
 	// A turn's own message reaches the session as its first user message;
@@ -1296,10 +1323,10 @@ app.get("/ws", { websocket: true, exposeHeadRoute: false }, async (socket, req) 
 		agentSession.agent.state.messages = messages.map((message, index) => (index === at ? { ...last, content } : message));
 	};
 	// Into the runtime's queue, outside the order below: callers go through steerInOrder, or already hold its turn.
-	const steerActiveTurn = async (id: string, text: string, page?: RoomPage, who: RoomPerson | undefined = page && pagePerson(page.req)): Promise<boolean> => {
+	const steerActiveTurn = async (id: string, text: string, page?: RoomPage, who: RoomPerson | undefined = page && pagePerson(page.req), identity?: { answerId: string; suggestionVersion: object }): Promise<boolean> => {
 		if (!id || !text.trim() || !turnTakesSteers() || pendingSteers.length >= MAX_WAITING_STEERS) return false;
 		const wire = withPickedSkill(text, who);
-		pendingSteers.push({ id, text, ...(page ? { page } : {}), ...(who ? { who } : {}) });
+		pendingSteers.push({ id, text, ...(page ? { page } : {}), ...(who ? { who } : {}), answerId: identity?.answerId ?? randomUUID(), suggestionVersion: identity?.suggestionVersion ?? suggestionVersions.get(answerNoteKey()) ?? {} });
 		try {
 			// prompt, not steer(): it carries the registry's options, so a shared server's "/" text reaches the model as written.
 			await session!.prompt(wire, { streamingBehavior: "steer", ...serverHooks().promptOptions?.() });
@@ -1338,7 +1365,7 @@ app.get("/ws", { websocket: true, exposeHeadRoute: false }, async (socket, req) 
 			app.log.warn({ err: error }, "clearing the runtime's message queue failed");
 		}
 		const returned: Array<{ id: string; text: string }> = [];
-		for (const steer of rest) if (!(await steerActiveTurn(steer.id, steer.text, steer.page, steer.who))) returned.push({ id: steer.id, text: steer.text });
+		for (const steer of rest) if (!(await steerActiveTurn(steer.id, steer.text, steer.page, steer.who, steer))) returned.push({ id: steer.id, text: steer.text });
 		if (returned.length) sendTurnFrame({ type: "steer_returned", messages: returned });
 		return true;
 	});
@@ -1725,6 +1752,7 @@ app.get("/ws", { websocket: true, exposeHeadRoute: false }, async (socket, req) 
 		// would dispose an idle session while the room keeps cooking.
 		quiesceForBoundary: async () => {
 			endingForBoundary = true;
+			cancelSuggestions();
 			const cooking = claimedCookingTurn;
 			if (cooking && !cooking.settled) { try { await cooking.stop(connectionId); } catch {} }
 			await disposeSessionAfterAbortIfNeeded("cancelled");
@@ -1774,6 +1802,8 @@ app.get("/ws", { websocket: true, exposeHeadRoute: false }, async (socket, req) 
 	};
 	persistentRoomLiveSessions.set(persistentAgentIdForSession, liveSessionHandle);
 	socket.on("close", () => {
+		if (suggestionRuns.get(answerNoteKey())?.leader === connectionId) cancelSuggestions();
+		if (!turnKeepsCookingOnClose() && persistentRoomLiveSessions.get(persistentAgentIdForSession)?.connectionId === connectionId) suggestionVersions.delete(answerNoteKey());
 		// A detached cooking turn keeps its handle registered so Memento can
 		// still quiesce it; the prompt handler unregisters after landing.
 		if (turnKeepsCookingOnClose()) return;
@@ -1992,6 +2022,99 @@ app.get("/ws", { websocket: true, exposeHeadRoute: false }, async (socket, req) 
 			return;
 		}
 		sendSerialised(text, perPage);
+	};
+	const sendAnswerLifecycle = (phase: "invalidate" | "complete", answerId?: string) => {
+		const leader = detachedFromClient ? detachedCookingHandle?.adopterConnectionId : connectionId;
+		if (!leader || (detachedFromClient ? !cookingTurnSink : socket.readyState !== socket.OPEN) || persistentRoomLiveSessions.get(persistentAgentIdForSession)?.connectionId !== leader) return;
+		sendToWatcher({ type: "answer_lifecycle", roomId: persistentAgentIdForSession, threadId: persistentConversationId, phase, ...(answerId ? { answerId } : {}) });
+	};
+	const cancelSuggestions = () => {
+		const key = answerNoteKey();
+		suggestionRuns.get(key)?.controller.abort();
+		suggestionRuns.delete(key);
+	};
+	const generateSuggestions = (answerId: string, provider: string, prompt: string, answer: string) => {
+		try {
+			const leader = detachedFromClient ? detachedCookingHandle?.adopterConnectionId : connectionId;
+			if (!leader || (detachedFromClient ? !cookingTurnSink : socket.readyState !== socket.OPEN) || persistentRoomLiveSessions.get(persistentAgentIdForSession)?.connectionId !== leader) return;
+			const profile = getAvailablePersistentAgentAiProfiles().find((entry) => entry.providerId === provider);
+			const modelLock = profile?.processes.absorb;
+			if (!modelLock || modelLock.provider !== provider) return;
+			const registry = getWebChatModelRegistry();
+			const model = registry.find(modelLock.provider, modelLock.model);
+			if (!model || !registry.hasConfiguredAuth(model)) return;
+			cancelSuggestions();
+			const controller = new AbortController();
+			const key = answerNoteKey();
+			const version = suggestionVersions.get(key);
+			const sink = detachedFromClient ? cookingTurnSink : sendSerialised;
+			const transcript = getPersistentAgentThread(persistentAgentIdForSession, persistentConversationId)?.items ?? [];
+			const knownPrompts = transcript.filter((item: any) => item?.kind === "user" && typeof item.text === "string").map((item: any) => item.text as string);
+			const history: Array<{ prompt: string; answer: string }> = [];
+			let previous: { prompt: string; answer: string; completed: boolean } | undefined;
+			for (const message of session?.messages ?? []) {
+				if (message.role === "user") {
+					if (previous?.completed && previous.answer) history.push(previous);
+					const text = textFromParts(message.content);
+					previous = knownPrompts.filter((item) => item === text).length === 1 ? { prompt: text, answer: "", completed: false } : undefined;
+				} else if (message.role === "assistant" && previous) {
+					if (message.stopReason === "error" || message.stopReason === "aborted") {
+						previous.answer = "";
+						previous.completed = false;
+					}
+					else {
+						previous.answer = [previous.answer, textFromParts(message.content)].filter(Boolean).join("\n\n");
+						previous.completed = message.stopReason === "stop" || message.stopReason === "length";
+					}
+				}
+			}
+			const exchanges = [...history, ...(prompt ? [{ prompt, answer }] : [])].slice(-3);
+			const render = () => exchanges.map((entry) => `User: ${entry.prompt}\nAssistant: ${entry.answer}`).join("\n\n");
+			while (exchanges.length > 1 && render().length > 4000) exchanges.shift();
+			let context = render() || "[]";
+			if (context.length > 4000) context = context.slice(-4000);
+			suggestionRuns.set(key, { answerId, leader, controller });
+			const startedAt = Date.now();
+			let resultCode = "error";
+			let tokens: { input?: number; output?: number } | undefined;
+			void runIsolatedPersistentAgentWorker({
+				workerSystemPrompt: "Generate next prompt suggestions. Return a JSON array of up to three short strings.",
+				triggerPrompt: context,
+				modelLock,
+				resolveExpectedModel: () => stripProviderSearchFromModel(model),
+				emptyTextError: "empty suggestions",
+				cwd: REPO_ROOT,
+				agentDir: getAgentDir(),
+				modelRegistry: registry,
+				signal: controller.signal,
+				timeoutMs: 10_000,
+				maxTokens: 200,
+			}).then((result) => {
+				resultCode = "completed";
+				tokens = result.usage;
+				recordWorkerUsage(persistentAgentIdForSession, "suggestions", modelLock, result.usage);
+				if (controller.signal.aborted || suggestionRuns.get(key)?.answerId !== answerId || persistentRoomLiveSessions.get(persistentAgentIdForSession)?.connectionId !== leader || !sink) return;
+				let items: string[] = [];
+				try {
+					const parsed: unknown = JSON.parse(result.text);
+					if (!result.truncated && Array.isArray(parsed) && parsed.every((item) => typeof item === "string")) items = [...new Set(parsed.map((item: string) => item.trim().replace(/[\r\n]+/g, " ").slice(0, 200)).filter(Boolean))].slice(0, 3);
+				} catch {}
+				sink(JSON.stringify({ type: "suggestions", roomId: persistentAgentIdForSession, threadId: persistentConversationId, answerId, items }));
+			}).catch((error) => {
+				const usage = (error as { usage?: Parameters<typeof recordWorkerUsage>[3] })?.usage;
+				tokens = usage;
+				if (controller.signal.aborted) resultCode = "cancelled";
+				if (usage) recordWorkerUsage(persistentAgentIdForSession, "suggestions", modelLock, usage);
+			}).finally(() => {
+				const metadata = { roomId: persistentAgentIdForSession, durationMs: Date.now() - startedAt, resultCode, inputTokens: tokens?.input, outputTokens: tokens?.output };
+				app.log.info(metadata, "suggestion generation finished");
+				streamTrace.note("suggestion_generation", metadata);
+				if (suggestionRuns.get(key)?.answerId === answerId) {
+					suggestionRuns.delete(key);
+					if (suggestionVersions.get(key) === version) suggestionVersions.delete(key);
+				}
+			});
+		} catch {}
 	};
 	// Turn-scoped frames (the event family, usage, the turn's error
 	// frame) go through sendTurnFrame, which merges small ones, and then here
@@ -2761,6 +2884,11 @@ ${lines.join("\n")}`;
 				authorToMark = sender ? authorOfPerson(sender) : undefined;
 				if (taken) {
 					const author = authorOfPerson(taken.who);
+					activePersistentWebTurn.answerId = taken.answerId;
+					activePersistentWebTurn.suggestionVersion = taken.suggestionVersion;
+					activePersistentWebTurn.suggestionPrompt = userAuthoredPromptText(taken.text);
+					activePersistentWebTurn.suggestionAnswer = "";
+					sendAnswerLifecycle("invalidate");
 					turnSteps.tookMessage(bubbleIdOf(taken.id), taken.text, author);
 					addTaken({ id: taken.id });
 					sendTurnFrame({ type: "steer_taken", id: taken.id, text: taken.text });
@@ -2811,6 +2939,11 @@ ${lines.join("\n")}`;
 			const keyedEnd = keyedSteps && event?.type === "message_end" && (event as any).message?.role === "assistant" ? keyedSteps.note((event as any).message, { retrying, shownAtStop: activePersistentWebTurn?.shownAtStop }) : {};
 			const projected = withFrameIds(projectAgentEventForWebClient(event), frameIds, keyedEnd.echoOf);
 			sendTurnFrame({ type: "event", event: credentialKey || failure || retryModel || retrying || endedBy ? { ...projected, ...(credentialKey ? { credentialKey } : {}), ...(failure ? { failure } : {}), ...(retryModel ? { model: retryModel } : {}), ...(failure === "quota" ? { quotaWay: quotaWayOf(String(ended?.provider ?? ""), String(ended?.errorMessage ?? "")) } : {}), ...(retrying ? { retrying: true } : {}), ...(endedBy ? { endedBy } : {}) } : projected });
+			if (event.type === "agent_end" && !retrying && lastAttempt?.role === "assistant" && lastAttempt.stopReason !== "error" && lastAttempt.stopReason !== "aborted" && !emptyAnswer(lastAttempt) && activePersistentWebTurn && !activePersistentWebTurn.terminalReason && !activePersistentWebTurn.answerCompleted && suggestionVersions.get(answerNoteKey()) === activePersistentWebTurn.suggestionVersion) {
+				activePersistentWebTurn.answerCompleted = true;
+				sendAnswerLifecycle("complete", activePersistentWebTurn.answerId);
+				if (!thinkingSweepLab) generateSuggestions(activePersistentWebTurn.answerId, lastAttempt.provider, activePersistentWebTurn.suggestionPrompt, activePersistentWebTurn.suggestionAnswer);
+			}
 			// A failed auto-compaction used to vanish here: the client ignores the
 			// event, nothing was logged, and the room quietly paid for the same
 			// summary again on every later turn. Say it once per attempt. This is
@@ -2866,6 +2999,10 @@ ${lines.join("\n")}`;
 			}
 			if (event.type === "message_end" && (event as any).message?.role === "assistant") {
 				const msg = (event as any).message;
+				if (activePersistentWebTurn) {
+					if (msg.stopReason === "error" || msg.stopReason === "aborted") activePersistentWebTurn.suggestionAnswer = "";
+					else activePersistentWebTurn.suggestionAnswer = [activePersistentWebTurn.suggestionAnswer, textFromParts(msg.content)].filter(Boolean).join("\n\n");
+				}
 				if (!keyedSteps) turnSteps.note(msg);
 				// A cut or Stop keeps only the words the page had shown of the message it stopped: a landing never brings back what Stop threw away.
 				const shownAtStop = msg.stopReason === "aborted" ? activePersistentWebTurn?.shownAtStop : undefined;
@@ -3277,6 +3414,13 @@ ${lines.join("\n")}`;
 		// not a frame-type allowlist, so a future frame type cannot slip
 		// through it.
 		if (remoteReadOnlySession) return;
+		let incomingSuggestionVersion: object | undefined;
+		if (msg.type === "prompt" || msg.type === "continue" || msg.type === "steer") {
+			cancelSuggestions();
+			incomingSuggestionVersion = {};
+			suggestionVersions.set(answerNoteKey(), incomingSuggestionVersion);
+			if (msg.type !== "continue") sendAnswerLifecycle("invalidate");
+		}
 		// A message's start anchor is the file's last item as it arrives,
 		// before any rebind is awaited: the page saves the message itself about
 		// half a second later, and a save that landed first would make the
@@ -3590,6 +3734,15 @@ ${lines.join("\n")}`;
 				const startedTurn = beginPersistentAgentTurn(persistentAgentIdForSession, persistentConversationId, { connectionId, key: turnKey });
 				if (!startedTurn.turnId) throw new Error("persistent-agent turn id was not created");
 				persistentTurnId = startedTurn.turnId;
+				let suggestionPrompt = readShownPrompt(msg.shown)?.text ?? userAuthoredPromptText(String(msg.text ?? ""));
+				if (continuing) {
+					try {
+						const saved = [...(getPersistentAgentThread(persistentAgentIdForSession, persistentConversationId)?.items ?? [])].reverse().find((item: any) => item?.kind === "user") as { text?: unknown } | undefined;
+						const message = [...(session?.messages ?? [])].reverse().find((item) => item.role === "user");
+						const text = message?.role === "user" ? userAuthoredPromptText(textFromParts(message.content)) : "";
+						if (typeof saved?.text === "string" && saved.text === text) suggestionPrompt = text;
+					} catch {}
+				}
 				if (fromSchedule) {
 					fromSchedule.began = true;
 					scheduledTurn = fromSchedule;
@@ -3603,7 +3756,9 @@ ${lines.join("\n")}`;
 				if (editedAwayIds.length) try { removeEditedAwayItems(persistentAgentIdForSession, persistentConversationId, editedAwayIds); } catch {}
 				// A scheduled answer is no person's: any page answers it.
 				const asker = from && !fromSchedule ? askerOf(from) : undefined;
-				activePersistentWebTurn = { turnId: persistentTurnId, stopLimit, promptSettled: false, ...(typeof startedTurn.startedAt === "number" ? { startedAt: startedTurn.startedAt } : {}), ...(asker ? { asker } : {}) };
+				activePersistentWebTurn = { turnId: persistentTurnId, answerId: (startedTurn as typeof startedTurn & { answerId: string }).answerId, suggestionVersion: incomingSuggestionVersion!, suggestionPrompt, suggestionAnswer: "", stopLimit, promptSettled: false, ...(typeof startedTurn.startedAt === "number" ? { startedAt: startedTurn.startedAt } : {}), ...(asker ? { asker } : {}) };
+				sendAnswerLifecycle("invalidate");
+
 				turnProgress.toolsRunning.clear();
 				// The last turn's Stop answered its questions; this turn asks again.
 				uiContext.reopen();
@@ -3909,7 +4064,10 @@ ${lines.join("\n")}`;
 						if (settledTurnLandingSnapshot && socket.readyState !== socket.OPEN) landSettledTurnIfUnpersisted();
 					}
 					revealCutAtSettle = undefined;
-					if (activePersistentWebTurn?.turnId === persistentTurnId) activePersistentWebTurn = null;
+					if (activePersistentWebTurn?.turnId === persistentTurnId) {
+						if (!suggestionRuns.has(answerNoteKey()) && suggestionVersions.get(answerNoteKey()) === activePersistentWebTurn.suggestionVersion) suggestionVersions.delete(answerNoteKey());
+						activePersistentWebTurn = null;
+					}
 					// The message is done, so a session bound for it after every page left ends with it.
 					if (!detachedFromClient) endSessionLeftDuringRebind();
 					// Detached settle: this connection's ownership ends here — the

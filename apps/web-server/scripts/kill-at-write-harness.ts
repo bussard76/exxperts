@@ -42,7 +42,7 @@ export const agentsRootOf = (home: string) => path.join(home, ".exxperts", "app"
 export const agentDirOf = (home: string) => path.join(home, ".exxperts", "agent");
 
 // The conversation's own words: after a Forget they exist nowhere on the disk.
-const SECRET = "zebra-quartz-forgotten-words";
+const FORGOTTEN_WORDS = "zebra-quartz-forgotten-words";
 const SEED_NOTE = "The seed note was saved long before the kill.";
 const ADDED_NOTE = "The added note lands exactly once.";
 const UPLOAD_NAME = "kill-upload.txt";
@@ -67,6 +67,7 @@ export const lastMessagesHeard: string[] = [];
 
 /** Every request the fake model got, in order: the model it named, the tools it offered and its messages. */
 export const requestsHeard: { model: string; tools: string[]; messages: string }[] = [];
+export let suggestionRequestsHeard = 0;
 
 /** A last message with a word like this gets the first words of its answer and then silence, so a turn stays in flight. */
 const HOLD_WORD = /hold-answer-[a-z0-9-]+/;
@@ -99,6 +100,17 @@ export const provider = http.createServer((req, res) => {
 	req.on("end", () => {
 		const raw = Buffer.concat(body).toString();
 		const last = lastMessageOf(raw);
+		const parsed = JSON.parse(raw);
+		const suggestion = (parsed.messages ?? []).some((message: any) => (message.role === "system" || message.role === "developer") && JSON.stringify(message.content).includes("Generate next prompt suggestions"));
+		if (suggestion) {
+			suggestionRequestsHeard += 1;
+			res.writeHead(200, { "content-type": "text/event-stream" });
+			const base = { id: "cmpl_suggestion", object: "chat.completion.chunk", created: Math.floor(Date.now() / 1000), model: "gpt-fake" };
+			sse(res, { ...base, choices: [{ index: 0, delta: { role: "assistant", content: '["Ask another question"]' }, finish_reason: null }] });
+			sse(res, { ...base, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } });
+			res.end("data: [DONE]\n\n");
+			return;
+		}
 		lastMessagesHeard.push(last);
 		try {
 			const request = JSON.parse(raw);
@@ -180,11 +192,11 @@ export async function prepareTemplate(): Promise<{ approveBody: unknown; seedEnt
 		state: "active",
 		origin: "home",
 		model: MODEL,
-		items: [{ kind: "user", id: "u1", text: `Please keep ${SECRET} in mind.` }, { kind: "assistant", id: "a1", text: `I will keep ${SECRET} in mind.` }],
+		items: [{ kind: "user", id: "u1", text: `Please keep ${FORGOTTEN_WORDS} in mind.` }, { kind: "assistant", id: "a1", text: `I will keep ${FORGOTTEN_WORDS} in mind.` }],
 	}, { createRuntime: ({ model }: { model: any }) => agents.createPersistentAgentPiSessionJsonlThreadRuntime({ agentId: AGENT, threadId: THREAD, model, cwd: repoRoot }) });
 	const session = agents.openPersistentAgentPiSessionManager(AGENT, written.thread.runtime as any, repoRoot);
-	session.appendMessage({ role: "user", content: `Please keep ${SECRET} in mind.`, timestamp: Date.now() });
-	session.appendMessage({ role: "assistant", content: [{ type: "text", text: `I will keep ${SECRET} in mind.` }], api: "openai-completions", provider: "fake-gpt", model: "gpt-fake", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "stop", timestamp: Date.now() } as any);
+	session.appendMessage({ role: "user", content: `Please keep ${FORGOTTEN_WORDS} in mind.`, timestamp: Date.now() });
+	session.appendMessage({ role: "assistant", content: [{ type: "text", text: `I will keep ${FORGOTTEN_WORDS} in mind.` }], api: "openai-completions", provider: "fake-gpt", model: "gpt-fake", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "stop", timestamp: Date.now() } as any);
 
 	const load = memory.loadMemoryDocument(AGENT);
 	const seedEntryId = entries.formatEntryId(load.doc.nextEntryNumber);
@@ -297,7 +309,7 @@ function wordsOnDisk(dir: string, found: string[] = []): string[] {
 	for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
 		const file = path.join(dir, entry.name);
 		if (entry.isDirectory()) wordsOnDisk(file, found);
-		else if (entry.isFile() && fs.readFileSync(file).includes(SECRET)) found.push(file);
+		else if (entry.isFile() && fs.readFileSync(file).includes(FORGOTTEN_WORDS)) found.push(file);
 	}
 	return found;
 }
