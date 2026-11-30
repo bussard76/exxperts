@@ -65,6 +65,15 @@ const gateway = http.createServer((req, res) => {
 	req.on("end", async () => {
 		const parsed = JSON.parse(body || "{}");
 		const messages: any[] = Array.isArray(parsed.messages) ? parsed.messages : [];
+		const suggestion = messages.some((message) => (message.role === "system" || message.role === "developer") && JSON.stringify(message.content).includes("Generate next prompt suggestions"));
+		if (suggestion) {
+			const base = { id: "cmpl_suggestion", object: "chat.completion.chunk", created: Math.floor(Date.now() / 1000), model: String(parsed.model ?? MODEL.model) };
+			res.writeHead(200, { "content-type": "text/event-stream" });
+			res.write(sseChunk({ ...base, choices: [{ index: 0, delta: { content: '["Ask another question"]' }, finish_reason: null }] }));
+			res.write(sseChunk({ ...base, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 150, completion_tokens: 12, total_tokens: 162 } }));
+			res.end("data: [DONE]\n\n");
+			return;
+		}
 		const userAt = messages.map((message) => message?.role).lastIndexOf("user");
 		const results = messages.slice(userAt + 1).filter((message) => message?.role === "tool");
 		toolResults = results.map((message) => (typeof message.content === "string" ? message.content : message.content.map((part: any) => String(part?.text ?? "")).join("")));
