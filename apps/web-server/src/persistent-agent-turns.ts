@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { settleRoom } from "./room-settle.js";
 import { eraseAgainIfForgotten } from "./forget-erase.js";
 import { recordPersistentRoomLastUsed, type PersistentRoomLastUsed, recordPersistentRoomLastUsedIfAbsent } from "./persistent-room-last-used.js";
@@ -190,6 +191,8 @@ export function beginPersistentAgentTurn(agentIdRaw: string, threadIdRaw: string
 		...(connectionId ? { connectionId } : {}),
 		updatedAt: now,
 	};
+	// Internal answer identity is shared by interactive and background turns, but never serialized with turn status.
+	Object.defineProperty(state, "answerId", { value: randomUUID() });
 	persistentAgentActiveTurns.set(persistentAgentActiveTurnKey(instance.agentId, threadId), state);
 	// On a shared server every answer says it runs in the room's folder, page's or schedule's, until it finishes.
 	if (isSharedServer()) keepTurnPiece("running turn", () => writeRunningMark(instance.agentId, threadId, { turnId, startedAt: now }));

@@ -94,6 +94,8 @@ export interface InRoomChatShellViewProps {
 	queuedActions?: QueuedBubbleActions;
 	textareaRef?: Ref<HTMLTextAreaElement>;
 	composerPlaceholder: string;
+	composerSuggestions?: string[];
+	composerSuggestionsEnabled?: boolean;
 	sendUnavailable?: boolean;
 	initialDraftValue?: string;
 	/** The room on the box's label when the box is filled again (draftResetKey), by its id. */
@@ -794,6 +796,8 @@ interface ComposerInputProps {
 	stopLabel?: string;
 	textareaRef?: Ref<HTMLTextAreaElement>;
 	placeholder: string;
+	suggestions?: string[];
+	suggestionsEnabled?: boolean;
 	sendUnavailable?: boolean;
 	/** Tooltip of the Send button (says why it is waiting when it is). */
 	sendTitle?: string;
@@ -838,6 +842,8 @@ export function ComposerInput({
 	stopLabel = "Stop",
 	textareaRef,
 	placeholder,
+	suggestions,
+	suggestionsEnabled = true,
 	sendUnavailable = false,
 	sendTitle = "Send",
 	initialDraftValue,
@@ -865,6 +871,16 @@ export function ComposerInput({
 	// until that answer comes, or after a first read failed.
 	const idsByStart = knownRemoteClientContext() !== null && !mayBeOnSharedServer();
 	const [draft, setDraft] = useState(() => initialDraftValue ?? "");
+	const [availableSuggestions, setAvailableSuggestions] = useState<string[]>([]);
+	const [suggestionSource, setSuggestionSource] = useState<string[] | undefined>();
+	const [suggestionIndex, setSuggestionIndex] = useState(0);
+	const [suggestionsHidden, setSuggestionsHidden] = useState(false);
+	useEffect(() => {
+		setAvailableSuggestions(suggestions ?? []);
+		setSuggestionSource(suggestions);
+		setSuggestionIndex(0);
+		setSuggestionsHidden(false);
+	}, [suggestions]);
 	const boxHasText = draft.trim() !== "";
 	const [caret, setCaret] = useState(0);
 	// The room the message goes to instead of this one, by its id: a label on the box, never a word in the text.
@@ -915,6 +931,7 @@ export function ComposerInput({
 		? filterMentionCandidates(mention.candidates, mentionQuery.query, mention.currentRoomId, idsByStart)
 		: [];
 	const mentionOpen = Boolean(mentionQuery) && mentionMatches.length > 0;
+	const shownSuggestion = suggestionsEnabled && suggestions && suggestions === suggestionSource && !draft && !asking && !mentionOpen && !suggestionsHidden ? availableSuggestions[suggestionIndex] : undefined;
 	const mentionBusyActive = Boolean(mention?.busy) && rawTrigger !== null;
 	const activeMentionIndex = mentionMatches.length > 0 ? Math.min(mentionIndex, mentionMatches.length - 1) : 0;
 
@@ -1166,6 +1183,7 @@ export function ComposerInput({
 			if (e.key === "Escape") { e.preventDefault(); setSkillDismissed(true); return; }
 		}
 		if (mentionOpen) {
+			if (e.key === "ArrowRight") return;
 			// Navigation and selection never submit the message (spec invariant).
 			if (e.key === "ArrowDown") { e.preventDefault(); setMentionIndex((i) => (Math.min(i, mentionMatches.length - 1) + 1) % mentionMatches.length); return; }
 			if (e.key === "ArrowUp") { e.preventDefault(); setMentionIndex((i) => (Math.min(i, mentionMatches.length - 1) - 1 + mentionMatches.length) % mentionMatches.length); return; }
@@ -1194,6 +1212,20 @@ export function ComposerInput({
 			e.preventDefault();
 			return;
 		}
+		if (shownSuggestion && e.key === "Escape") { e.preventDefault(); setSuggestionsHidden(true); return; }
+		if (shownSuggestion && e.key === "Tab" && availableSuggestions.length > 1 && !e.altKey && !e.ctrlKey && !e.metaKey) {
+			e.preventDefault();
+			setSuggestionIndex((index) => (index + (e.shiftKey ? -1 : 1) + availableSuggestions.length) % availableSuggestions.length);
+			return;
+		}
+		if (shownSuggestion && e.key === "ArrowRight" && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+			e.preventDefault();
+			setDraft(shownSuggestion);
+			setAvailableSuggestions((items) => items.filter((_, index) => index !== suggestionIndex));
+			setSuggestionIndex(suggestionIndex % (availableSuggestions.length - 1 || 1));
+			return;
+		}
+		if (e.key === "Escape" && availableSuggestions.length && !suggestionsHidden) setSuggestionsHidden(true);
 		if (e.key === "Enter" && !e.shiftKey && !e.altKey && chordHeld(e.nativeEvent) && (onSendNow || onSendQueuedNow)) {
 			e.preventDefault();
 			sendNowByChord();
@@ -1270,11 +1302,13 @@ export function ComposerInput({
 					onSelect={(e) => syncCaret(e.currentTarget)}
 					onKeyDown={handleComposerKeyDown}
 					onPaste={handleComposerPaste}
-					placeholder={placeholder}
+					placeholder={shownSuggestion ?? placeholder}
+					aria-describedby={shownSuggestion ? "composer-suggestion-hint" : undefined}
 					rows={2}
 					spellCheck={false}
 				/>
 			</div>
+			{shownSuggestion && <span id="composer-suggestion-hint" className="sr-only">{shownSuggestion}. Tab: weiter, →: übernehmen</span>}
 			<div className="composer-box-bottom">
 				<div className="composer-box-status">{statusSlot}</div>
 				<div className="composer-box-controls">
@@ -1330,6 +1364,8 @@ export function InRoomChatShellView({
 	queuedActions,
 	textareaRef,
 	composerPlaceholder,
+	composerSuggestions,
+	composerSuggestionsEnabled,
 	sendUnavailable,
 	initialDraftValue,
 	initialAsking,
@@ -1765,6 +1801,8 @@ export function InRoomChatShellView({
 								stopLabel={stopLabel}
 								textareaRef={textareaRef}
 								placeholder={composerPlaceholder}
+								suggestions={composerSuggestions}
+								suggestionsEnabled={composerSuggestionsEnabled}
 								sendUnavailable={sendUnavailable}
 								sendTitle={connected ? "Send" : "Waiting for the connection"}
 								initialDraftValue={initialDraftValue}

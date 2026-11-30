@@ -10,8 +10,8 @@ const digest = (value: string | Buffer) => createHash("sha256").update(value).di
 const anchors = [
  ['if(!leader||(detachedFromClient?!cookingTurnSink:socket.readyState!==socket.OPEN)||persistentRoomLiveSessions.get(persistentAgentIdForSession)?.connectionId!==leader)return;sendToWatcher({type:"answer_lifecycle",roomId:persistentAgentIdForSession,threadId:persistentConversationId,phase,...answerId?{answerId}:{}})', 'sendToWatcher(', '__t24record({kind:"emission",type:"answer_lifecycle",roomId:persistentAgentIdForSession,threadId:persistentConversationId,phase,...answerId?{answerId}:{}});'],
  ['}catch{}sink(JSON.stringify({type:"suggestions",roomId:persistentAgentIdForSession,threadId:persistentConversationId,answerId,items}))', 'sink(', '__t24record({kind:"emission",type:"suggestions",roomId:persistentAgentIdForSession,threadId:persistentConversationId,answerId});'],
- ['if(event?.type==="message_start"&&event.message?.role==="user"&&activePersistentWebTurn&&!autoSummaryRunning){const taken=turnPromptMessageSeen?pendingSteers.shift():void 0;turnPromptMessageSeen=true;if(taken){activePersistentWebTurn.answerId=taken.answerId;activePersistentWebTurn.suggestionVersion=taken.suggestionVersion;', 'activePersistentWebTurn.suggestionVersion=', '__t24record({kind:"steer-taken",roomId:persistentAgentIdForSession,threadId:persistentConversationId,turnId:activePersistentWebTurn.turnId,steerId:taken.id,answerId:activePersistentWebTurn.answerId});'],
- ['if(editedAwayIds.length)try{removeEditedAwayItems(persistentAgentIdForSession,persistentConversationId,editedAwayIds)}catch{}activePersistentWebTurn={turnId:persistentTurnId,answerId:startedTurn.answerId,suggestionVersion:incomingSuggestionVersion,suggestionPrompt,suggestionAnswer:"",promptSettled:false,...typeof startedTurn.startedAt==="number"?{startedAt:startedTurn.startedAt}:{}};sendAnswerLifecycle("invalidate");', 'sendAnswerLifecycle(', '__t24record({kind:"turn",roomId:persistentAgentIdForSession,threadId:persistentConversationId,turnId:activePersistentWebTurn.turnId,answerId:activePersistentWebTurn.answerId});'],
+ ['if(taken){const author=authorOfPerson(taken.who);activePersistentWebTurn.answerId=taken.answerId;activePersistentWebTurn.suggestionVersion=taken.suggestionVersion;', 'activePersistentWebTurn.suggestionVersion=', '__t24record({kind:"steer-taken",roomId:persistentAgentIdForSession,threadId:persistentConversationId,turnId:activePersistentWebTurn.turnId,steerId:taken.id,answerId:activePersistentWebTurn.answerId});'],
+ ['const asker=from&&!fromSchedule?askerOf(from):void 0;activePersistentWebTurn={turnId:persistentTurnId,answerId:startedTurn.answerId,suggestionVersion:incomingSuggestionVersion,suggestionPrompt,suggestionAnswer:"",stopLimit,promptSettled:false,...typeof startedTurn.startedAt==="number"?{startedAt:startedTurn.startedAt}:{},...asker?{asker}:{}};sendAnswerLifecycle("invalidate");', 'sendAnswerLifecycle(', '__t24record({kind:"turn",roomId:persistentAgentIdForSession,threadId:persistentConversationId,turnId:activePersistentWebTurn.turnId,answerId:activePersistentWebTurn.answerId});'],
 ] as const;
 function instrument(source: string): string {
  assert.ok(!source.includes("__t24record"), "pre-existing instrumentation");
@@ -48,7 +48,7 @@ function instrument(source: string): string {
  return modified;
 }
 export function installObservationLoader() {
- assert.equal(digest(readFileSync(fileURLToPath(target))), "8b17f3af1bce525da1d26bdd9eb43bd5ec82c01464e3bb1c895d379b4cdb1ec0");
+ assert.equal(digest(readFileSync(fileURLToPath(target))), "a199a972fa277fd02b96f102f99ede6159839b00dd8248560ff337d197c31892");
  let count = 0;
  let allLoads = 0;
  let targetResolutions = 0;
@@ -77,7 +77,7 @@ export function installObservationLoader() {
   const map = JSON.parse(Buffer.from(pieces[1]!.trim(), "base64").toString());
   assert.deepEqual(map.sources, [fileURLToPath(target)]);
   map.sources = ["<room-socket.ts>"];
-  assert.equal(digest(pieces[0]! + JSON.stringify(map)), "4852f09a0c03a74aa53f8a8c491e2aa61df5c73cc3c25469debfc55c887c30fe", "tsx baseline changed");
+  assert.equal(digest(pieces[0]! + JSON.stringify(map)), "2e848a51e98a84e50eb3c9107055483a37f901ba430c6a139f459baa608771be", "tsx baseline changed");
   assert.throws(() => instrument(source.replace(anchors[0][0], "")));
   assert.throws(() => instrument(source + anchors[0][0]));
   assert.throws(() => instrument(source.replace('const generateSuggestions=__name((answerId,provider,prompt,answer)=>{', '')));

@@ -92,6 +92,7 @@ try {
   await page.getByRole("listbox").waitFor();
   await box.press("Tab");
   assert.match(await page.locator(".composer-asking-name").innerText(), /Other Room/, "mention picker owns Tab and selects the room");
+  assert.notEqual(await placeholder(), "Alpha", "room question hint takes precedence over suggestions");
   await page.locator(".composer-asking-off").click();
   await box.fill("");
   await box.focus();
