@@ -91,12 +91,13 @@ try {
 	try {
 		const page = await (await browser.newContext({ viewport: { width: 1280, height: 900 } })).newPage();
 		let browserSocket: { send(message: string): void } | undefined;
+		let readyCount = 0;
 		await page.routeWebSocket(/\/ws\?/, (socket) => {
 			const upstream = socket.connectToServer();
 			socket.onMessage((message) => upstream.send(message));
 			upstream.onMessage((message) => {
 				const frame = JSON.parse(String(message));
-				if (frame.type === "ready" && frame.persistentAgentId === agentId) browserSocket = socket;
+				if (frame.type === "ready" && frame.persistentAgentId === agentId) { browserSocket = socket; readyCount++; }
 				socket.send(message);
 			});
 		});
@@ -159,11 +160,33 @@ try {
 			await recovery.waitFor({ timeout: 10000 });
 			await recovery.getByRole("button", { name: "Copy draft" }).click();
 			assert(await page.evaluate("window.__copiedDraft") === draft, "recovery retains its original scope after the late result");
-			let warning = "";
-			page.once("dialog", (dialog) => { warning = dialog.message(); void dialog.accept(); });
-			await recovery.getByRole("button", { name: "Discard local draft" }).click();
-			assert(warning.includes("may already have changed"), "forced recovery warns before local discard");
-			assert(await recovery.count() === 0 && allPuts === 1, "local discard removes only the recovery and performs no write");
+
+			let previousReady = readyCount;
+			await card.getByRole("button", { name: /^(Enter|Resume)$/ }).click();
+			await waitUntil(() => readyCount > previousReady, "original room reconnects");
+			previousReady = readyCount;
+			await page.getByRole("button", { name: "Forget", exact: true }).first().click();
+			await page.getByRole("alertdialog", { name: "Forget this conversation and start fresh?" }).getByRole("button", { name: "Forget", exact: true }).click();
+			await waitUntil(() => readyCount > previousReady, "a new conversation connects");
+			await openNotes();
+			await page.getByRole("button", { name: "RAW", exact: true }).click();
+			const secondDraft = "# Invented second conversation draft\n";
+			await raw.fill(secondDraft);
+			browserSocket!.send(JSON.stringify({ type: "room_gone", how: "archived" }));
+			await recovery.waitFor({ timeout: 10000 });
+			const entries = recovery.locator(":scope > div");
+			assert(await entries.count() === 2, "the same file in separate conversations has two recovery entries");
+			await entries.nth(0).getByRole("button", { name: "Copy draft" }).click();
+			assert(await page.evaluate("window.__copiedDraft") === draft, "the first conversation retains its own draft");
+			await entries.nth(1).getByRole("button", { name: "Copy draft" }).click();
+			assert(await page.evaluate("window.__copiedDraft") === secondDraft, "the second conversation retains its own draft");
+			for (let index = 0; index < 2; index++) {
+				let warning = "";
+				page.once("dialog", (dialog) => { warning = dialog.message(); void dialog.accept(); });
+				await recovery.getByRole("button", { name: "Discard local draft" }).first().click();
+				assert(warning.includes("may already have changed"), "forced recovery warns before local discard");
+			}
+			assert(await recovery.count() === 0 && allPuts === 1, "local discard removes only the recoveries and performs no write");
 		} finally { release(); }
 	} finally { await browser.close(); }
 	console.log("workspace markdown forced recovery ui smoke passed");
