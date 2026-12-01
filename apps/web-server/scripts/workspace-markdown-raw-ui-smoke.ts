@@ -96,7 +96,7 @@ try {
 		const tree = page.locator(".sidebar-workspace-files");
 		const openNotes = async () => { await tree.locator(".workspace-file-browser-file", { hasText: "notes.md" }).click({ timeout: 15_000 }); };
 		const raw = page.getByRole("textbox", { name: "Raw Markdown source" });
-		const status = page.locator(".markdown-editor-status");
+		const status = page.locator(".workspace-preview-content:not([hidden]) .markdown-editor-status");
 		const initialRead = page.waitForResponse((response) => response.url().includes("/workspace-markdown?") && response.request().method() === "GET");
 		await openNotes();
 		const markdownUrl = new URL((await initialRead).url());

@@ -569,6 +569,12 @@ export function App() {
 	const [workspaceTabs, setWorkspaceTabs] = useState<{ agentId: string; conversationId: string; paths: string[] } | null>(null);
 	const markdownEditorsRef = useRef(new Map<string, MarkdownEditorHandle>());
 	const markdownDirtyRef = useRef(new Map<string, boolean>());
+	const markdownDirtyCallbacksRef = useRef(new Map<string, (dirty: boolean) => void>());
+	function markdownDirtyCallback(path: string) {
+		let callback = markdownDirtyCallbacksRef.current.get(path);
+		if (!callback) { callback = (dirty) => { markdownDirtyRef.current.set(path, dirty); }; markdownDirtyCallbacksRef.current.set(path, callback); }
+		return callback;
+	}
 	const markdownPendingRef = useRef<{ paths: string[]; action: () => void | Promise<unknown> } | null>(null);
 	const [markdownGuardPath, setMarkdownGuardPath] = useState<string | null>(null);
 	const [markdownGuardBusy, setMarkdownGuardBusy] = useState(false);
@@ -9356,7 +9362,7 @@ export function App() {
 					{rightPane && "path" in rightPane && !/\.(md|doc|xls)$/i.test(rightPane.path) && <WorkspaceOpenAction key={JSON.stringify([persistentChat.agentId, persistentChat.conversationId, rightPane.path])} agentId={persistentChat.agentId} conversationId={persistentChat.conversationId} path={rightPane.path} />}
 					{rightPane?.kind === "workspaceLegacyDoc" && <p className="workspace-preview-error">{/\.doc$/i.test(rightPane.path) ? "Save this old .doc file as .docx to preview it here." : "This file type cannot be previewed here."}</p>}
 					{workspaceTabs.paths.filter((path) => /\.(txt|json)$/i.test(path)).map((path) => <div className="workspace-preview-content" key={path} hidden={rightPane?.kind !== "workspaceText" || rightPane.path !== path}><WorkspaceTextPreview agentId={persistentChat.agentId} conversationId={persistentChat.conversationId} path={path} /></div>)}
-					{workspaceTabs.paths.filter((path) => /\.md$/i.test(path)).map((path) => <div className="workspace-preview-content" key={path} hidden={rightPane?.kind !== "workspaceText" || rightPane.path !== path}><MarkdownEditorPane ref={(editor) => { if (editor) markdownEditorsRef.current.set(path, editor); else markdownEditorsRef.current.delete(path); }} agentId={persistentChat.agentId} conversationId={persistentChat.conversationId} path={path} onClose={() => requestCloseWorkspaceTab(path)} onDirtyChange={(dirty) => { markdownDirtyRef.current.set(path, dirty); }} guardOpen={markdownGuardPath !== null} onOpenMarkdown={(next) => openWorkspaceFile({ relativePath: next, extension: ".md" })} /></div>)}
+					{workspaceTabs.paths.filter((path) => /\.md$/i.test(path)).map((path) => <div className="workspace-preview-content" key={path} hidden={rightPane?.kind !== "workspaceText" || rightPane.path !== path}><MarkdownEditorPane ref={(editor) => { if (editor) markdownEditorsRef.current.set(path, editor); else markdownEditorsRef.current.delete(path); }} agentId={persistentChat.agentId} conversationId={persistentChat.conversationId} path={path} onClose={() => requestCloseWorkspaceTab(path)} onDirtyChange={markdownDirtyCallback(path)} guardOpen={markdownGuardPath !== null} onOpenMarkdown={(next) => openWorkspaceFile({ relativePath: next, extension: ".md" })} /></div>)}
 					{workspaceTabs.paths.filter((path) => /\.pptx$/i.test(path)).map((path) => <div className="workspace-preview-content" key={path} hidden={rightPane?.kind !== "workspaceFramed" || rightPane.path !== path}><WorkspaceFramedPreview agentId={persistentChat.agentId} conversationId={persistentChat.conversationId} path={path} /></div>)}
 					{workspaceTabs.paths.filter((path) => /\.html?$/i.test(path)).map((path) => <div className="workspace-preview-content" key={path} hidden={rightPane?.kind !== "workspaceHtml" || rightPane.path !== path}><WorkspaceHtmlPreview agentId={persistentChat.agentId} conversationId={persistentChat.conversationId} path={path} /></div>)}
 					{workspaceTabs.paths.filter((path) => /\.xlsx$/i.test(path)).map((path) => <div className="workspace-preview-content" key={path} hidden={rightPane?.kind !== "workspaceSpreadsheet" || rightPane.path !== path}><WorkspaceSpreadsheetPreview agentId={persistentChat.agentId} conversationId={persistentChat.conversationId} path={path} /></div>)}
@@ -9365,7 +9371,7 @@ export function App() {
 					{workspaceTabs.paths.filter((path) => /\.(png|jpe?g|gif|webp|svg)$/i.test(path)).map((path) => <div className="workspace-preview-content" key={path} hidden={rightPane?.kind !== "workspaceImage" || rightPane.path !== path}><WorkspaceImagePreview agentId={persistentChat.agentId} conversationId={persistentChat.conversationId} path={path} /></div>)}
 				</div>
 			)}
-			{markdownGuardPath && <div className="modal-backdrop"><div className="modal markdown-editor-confirm" role="dialog" aria-modal="true" aria-label="Unsaved changes"><p>Save changes to {markdownGuardPath}?</p><button type="button" disabled={markdownGuardBusy} onClick={() => void resolveMarkdownGuard("cancel")}>Cancel</button><button type="button" disabled={markdownGuardBusy} onClick={() => void resolveMarkdownGuard("discard")}>Discard changes</button><button type="button" disabled={markdownGuardBusy} onClick={() => void resolveMarkdownGuard("save")}>Save and continue</button></div></div>}
+			{markdownGuardPath && <div className="modal-backdrop"><div className="modal markdown-editor-confirm" role="dialog" aria-modal="true" aria-label="Unsaved Markdown changes"><p>Save changes to {markdownGuardPath}?</p><button type="button" disabled={markdownGuardBusy} onClick={() => void resolveMarkdownGuard("cancel")}>Cancel</button><button type="button" disabled={markdownGuardBusy} onClick={() => void resolveMarkdownGuard("discard")}>Discard changes</button><button type="button" disabled={markdownGuardBusy} onClick={() => void resolveMarkdownGuard("save")}>Save and continue</button></div></div>}
 			{rightPane?.kind === "taskRun" && taskState.phase !== "none" && taskState.taskId === rightPane.taskId && (
 				<TaskRunView
 					state={taskState}
