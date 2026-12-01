@@ -31,7 +31,7 @@ const box = {
 } as any;
 try {
 	const files = new BoxFiles(box, fence);
-	const target = fencePath(fence, "notes.md", "write");
+	const target = { ...fencePath(fence, "notes.md", "write"), stat: fs.statSync(file) };
 	const staleRevision = `sha256:${createHash("sha256").update("older\n").digest("hex")}`;
 	const result = await (files.write as any)(target, "notes.md", "new\n", true, undefined, { revision: staleRevision }).then(() => "success", (error: any) => error.code);
 	assert.equal(result, "revision_conflict");
@@ -46,6 +46,13 @@ try {
 	assert.equal(fs.statSync(file).mode, before.mode);
 	const invalid = await (files.write as any)(target, "notes.md", "\ud800", true, undefined, { revision: saved.revision }).then(() => "success", (error: any) => error.code);
 	assert.notEqual(invalid, "success");
+	assert.equal(fs.readFileSync(file, "utf8"), "saved\n");
+	const replacement = path.join(folder, "replacement.md");
+	fs.writeFileSync(replacement, "saved\n");
+	const captured = { ...fencePath(fence, "notes.md", "write"), stat: fs.statSync(file) };
+	fs.renameSync(replacement, file);
+	const changed = await (files.write as any)(captured, "notes.md", "wrong\n", true, undefined, { revision: saved.revision }).then(() => "success", (error: any) => error.code);
+	assert.notEqual(changed, "success", "replacement since fencing must not be modified");
 	assert.equal(fs.readFileSync(file, "utf8"), "saved\n");
 } finally {
 	fs.rmSync(home, { recursive: true, force: true });
