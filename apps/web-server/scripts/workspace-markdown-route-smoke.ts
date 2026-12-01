@@ -44,6 +44,25 @@ try {
 	const invalid = await app.inject({ method: "PUT", url, headers: { ...SMOKE_AUTH_HEADERS, "content-type": "application/json" }, payload: malformed });
 	assert.equal(invalid.statusCode, 415, invalid.body);
 	assert.equal(fs.readFileSync(file, "utf8"), "# Saved\n");
+	for (const [content, status, code] of [["a\0b", 415, "binary_content"], ["x".repeat(131073), 413, "file_too_large"], ["\ud800", 415, "invalid_encoding"]] as const) {
+		const rejected = await app.inject({ method: "PUT", url, headers: SMOKE_AUTH_HEADERS, payload: { content, revision: save.json().revision } });
+		assert.equal(rejected.statusCode, status, rejected.body);
+		assert.equal(rejected.json().code, code);
+		assert.equal(fs.readFileSync(file, "utf8"), "# Saved\n");
+	}
+	for (const invalidPath of ["../notes.md", "/notes.md", "folder/../notes.md"]) {
+		const rejected = await app.inject({ method: "GET", url: `/api/persistent-agents/${room}/workspace-markdown?conversationId=invented-thread&path=${encodeURIComponent(invalidPath)}`, headers: SMOKE_AUTH_HEADERS });
+		assert.equal(rejected.statusCode, 400, rejected.body);
+	}
+	fs.symlinkSync(file, path.join(shelf, "linked.md"));
+	const linked = await app.inject({ method: "GET", url: url.replace("notes.md", "linked.md"), headers: SMOKE_AUTH_HEADERS });
+	assert.equal(linked.statusCode, 403, linked.body);
+	fs.writeFileSync(path.join(shelf, "invalid.md"), Buffer.from([0xff]));
+	const invalidFile = await app.inject({ method: "GET", url: url.replace("notes.md", "invalid.md"), headers: SMOKE_AUTH_HEADERS });
+	assert.equal(invalidFile.statusCode, 415, invalidFile.body);
+	fs.writeFileSync(path.join(shelf, "invalid.md"), Buffer.from([0x61, 0x00, 0x62]));
+	const binaryFile = await app.inject({ method: "GET", url: url.replace("notes.md", "invalid.md"), headers: SMOKE_AUTH_HEADERS });
+	assert.equal(binaryFile.statusCode, 415, binaryFile.body);
 	const max = "\u0001".repeat(131072);
 	const maxWrite = await app.inject({ method: "PUT", url, headers: SMOKE_AUTH_HEADERS, payload: { content: max, revision: save.json().revision } });
 	assert.equal(maxWrite.statusCode, 200, maxWrite.body);
