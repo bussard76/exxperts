@@ -74,7 +74,7 @@ The app (`exxperts`, `./scripts/exxperts-web`, or the desktop app) is the one pr
 
 ## Workspace file previews
 
-Markdown files opened from the workspace browser render in a read-only tab using the existing Markdown renderer. Plain text and JSON files remain text previews.
+Markdown files opened from the workspace browser have Edit, Preview and RAW views. The editor accepts UTF-8 `.md` files up to 128 KiB, preserves bytes until an edit, and uses revision-checked saves. Plain text and JSON files remain text previews. See [Folders, commands and protection](workspace-and-bash.md#editing-markdown) for saving, conflicts and recovery.
 
 ## How prompts are assembled
 

@@ -66,6 +66,16 @@ On macOS, if the folder is in Documents, Desktop, Downloads or iCloud Drive,
 macOS may block listing and search for the terminal that started the app; see
 the note in the [Quickstart](quickstart.md#4-give-the-room-a-workspace-optional).
 
+### Editing Markdown
+
+Open a Markdown file in the workspace tree to use Edit, Preview or RAW. Edit has a formatting toolbar, find and task checkboxes; RAW edits the source directly. Relative images load only from files the room may read in its workspace; external images are not fetched. Opening, finding or switching views without editing leaves the file's bytes unchanged. A rich edit or task checkbox can reformat the whole Markdown document, including blank lines and table spacing.
+
+Save with the button or Ctrl+S (Cmd+S on Mac). The editor also starts an approximately one-second timer when a file becomes dirty; this is not a guarantee of one second after the last keystroke. A read-only folder can be viewed but not edited. Before closing a dirty file or leaving its room or conversation, choose Save, Discard or Cancel. Discard does not undo a save that already finished.
+
+If the file changed on disk, Reload takes the current file; Keep mine rereads it and then attempts a checked save of the draft. If a save's result cannot be established, the editor rereads the file before a retry. If it cannot read the file, the local draft remains available to copy or discard. A draft recovered after its editor is forced closed is shown on Rooms with its original room and file; it is held only for this app session.
+
+For files written through the Mac Room-Box, a save updates the existing file in place to retain its inode and metadata. An interruption during the write can leave incomplete file contents. Other eligible workspace and room-file saves use a same-folder replacement.
+
 ## Commands
 
 A new room with a folder, on a computer where protection works, starts with
