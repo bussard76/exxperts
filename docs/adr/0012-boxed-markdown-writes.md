@@ -15,6 +15,8 @@ Here **box-owned** describes which fenced file operation opens the workspace fil
 
 ## Options
 
+These are the original proposal options; the later amendments below record the current decision.
+
 ### A. Extend the fenced boxed operation (recommended)
 
 Add a narrow revision-checked replacement operation to the existing `BoxFiles` and file-program interface. The operation reads the original inside the fence, compares the expected SHA-256 revision, writes and fsyncs a temporary file in the same directory, rechecks the revision and safely resolves the destination before rename, and removes its temporary file on failure. Return a conflict and current revision on mismatch; keep the draft in the editor. A fresh competing write after the final check can still win the race before rename: this is not an atomic compare-and-swap against arbitrary external writers.
@@ -39,15 +41,21 @@ A user could edit the original local Mac file through the box, but might lose an
 
 Option A. Decided by Sascha on 2026-12-01: “ja annehmen”.
 
-The accepted operation retains the residual race with external writers between the final revision check and rename. Before building, define and test macOS owner, mode, ACLs, extended attributes and tags when replacing the file; preserve required metadata safely or explicitly resolve any loss and failure behavior.
+The original acceptance retained the residual race with external writers between the final revision check and rename and required defining and testing macOS owner, mode, ACLs, extended attributes and tags when replacing the file. The later amendment below changes the Mac Room-Box write path; metadata effects still require evaluation and testing.
 
-### Amendment — 2026-12-01
+### Earlier amendment — 2026-12-01
 
 Front relayed Sascha's response in `msg_89a7ad5f511c` on 2026-12-01: “Aber wenn das passiert, ist die Änderung halt weg. Das ist ja nun nicht so schlimm, oder?” This addresses the loss of a pending edit if the server crashes.
 
-Front's interpretation in `msg_89a7ad5f511c` on 2026-12-01 is to use the existing fenced writer process, with no new helper, process type or exclusive writer/owner protocol. A temporary file in the same directory and atomic rename must leave the destination completely old or completely new, never partial. Leftover temporary files are cleaned on a later save or startup only when ownership is proven, or have a harmless, hidden reserved name.
+Front's interpretation in `msg_89a7ad5f511c` on 2026-12-01 was to use the existing fenced writer process, with no new helper, process type or exclusive writer/owner protocol. It called for a temporary file in the same directory and atomic rename to leave the destination completely old or completely new, never partial; leftover temporary files would be cleaned on a later save or startup only when ownership is proven, or have a harmless, hidden reserved name. The later decision below supersedes that temp-and-rename promise for Mac Room-Box targets only.
 
 This interpretation supersedes the R4 helper/ownership decision proposal. It does not change effective workspace grants, request-time path safeguards, the revision conflict check, or the required evaluation and testing of Mac metadata effects. A metadata-only Mac probe remains conditional if needed.
+
+### Mac Room-Box decision — 2026-12-01
+
+Front relayed Sascha's decision in `msg_dd09197a9a8e` on 2026-12-01: “An Ort und Stelle, Halbdatei-Risiko akzeptiert”. For Mac Room-Box targets, use the existing `BoxFiles.write` path in place, without a new helper, process type or exclusive writer/owner lock. The original must be pre-opened for writing without truncation and without following symlinks, and its revision checked for conflict before changing any bytes.
+
+This keeps the actual inode and its metadata, including ACLs, extended attributes, tags, ownership and mode ordinarily preserved by the existing writer. Sascha accepts that a crash mid-write can leave a partial file; this path has no old-or-new guarantee. The existing effective grants, request-time path safeguards and fence protections remain mandatory, as do evaluation and testing of Mac metadata effects. The original atomic replacement plan remains in place for non-Box host/shared owners.
 
 ## Consequences
 
@@ -57,6 +65,6 @@ Acceptance evidence must use invented files and fake box interfaces through publ
 
 ## Slicing
 
-1. Record Sascha's accepted decision and the residual race; define and test metadata behavior before building without assuming replacement preserves it.
+1. Record Sascha's accepted decisions and the residual race; define and test metadata behavior before building.
 2. Revise the implementation spec and outside-in evidence for the chosen option, including exact request and result fields and dependencies between any parallel slices. Obtain a fresh independent Architect spec review before building.
 3. Implement only the accepted scope test-first; demonstrate the specified failure and conflict behavior, unchanged trial features and the real browser-to-server seam with invented data. Complete independent review and architecture conformance before integration.
