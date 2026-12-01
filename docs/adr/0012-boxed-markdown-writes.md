@@ -1,7 +1,8 @@
 # ADR-0012: Boxed Markdown writes
 
-Status: proposed
+Status: accepted
 Date: 2026-12-01
+Decided by: Sascha (2026-12-01), option A
 Architecture impact: level 3 — room workspace routes, `BoxFiles` and its fenced file-program contract for browser → room → granted workspace writes
 
 ## Context
@@ -36,16 +37,18 @@ A user could edit the original local Mac file through the box, but might lose an
 
 ## Decision
 
-Pending Sascha's decision. Option A is recommended; no option is accepted by this proposal.
+Option A. Decided by Sascha on 2026-12-01: “ja annehmen”.
+
+The accepted operation retains the residual race with external writers between the final revision check and rename. Before building, define and test macOS owner, mode, ACLs, extended attributes and tags when replacing the file; preserve required metadata safely or explicitly resolve any loss and failure behavior.
 
 ## Consequences
 
-The selected option must be recorded with Sascha's decision before implementation. The Controller must revise the task's exact route and internal operation contracts, error and conflict states, ownership, permissions, metadata behavior, and race boundaries and obtain a fresh architecture spec review. The route and dependency additions still need their level-2 approval. No option expands workspace grants or permits external image fetching.
+The Controller must revise the task's exact route and internal operation contracts, error and conflict states, ownership, permissions, metadata behavior, and race boundaries and obtain a fresh architecture spec review. The route and dependency additions still need their level-2 approval. No option expands workspace grants or permits external image fetching.
 
-Acceptance evidence must use invented files and fake box interfaces through public routes, including revoked or changed grants and bindings, invalid or symlinked paths, concurrent changes, conflict response, cleanup and failures. A real browser-to-server flow must exercise the producer and consumer, and platform-specific checks must cover any accepted Mac metadata and permission behavior. Existing trial preview, shared-file and #24 behavior remains in scope for regression checks. Independent functional review and level-3 conformance remain required. This draft authorizes no product, test, gate or deployment change.
+Acceptance evidence must use invented files and fake box interfaces through public routes, including revoked or changed grants and bindings, invalid or symlinked paths, concurrent changes, conflict response, cleanup and failures. A real browser-to-server flow must exercise the producer and consumer, and platform-specific checks must cover any accepted Mac metadata and permission behavior. Existing trial preview, shared-file and #24 behavior remains in scope for regression checks. Independent functional review and level-3 conformance remain required. This decision record makes no product, test, gate or deployment change.
 
 ## Slicing
 
-1. Obtain Sascha's choice and record the accepted decision, including any metadata trade-off and residual race; verify the exact wording and date. Until then this ADR remains proposed.
+1. Record Sascha's accepted decision and the residual race; define and test metadata behavior before building without assuming replacement preserves it.
 2. Revise the implementation spec and outside-in evidence for the chosen option, including exact request and result fields and dependencies between any parallel slices. Obtain a fresh independent Architect spec review before building.
 3. Implement only the accepted scope test-first; demonstrate the specified failure and conflict behavior, unchanged trial features and the real browser-to-server seam with invented data. Complete independent review and architecture conformance before integration.
