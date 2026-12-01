@@ -37,6 +37,16 @@ try {
 	assert.equal(result, "revision_conflict");
 	assert.equal(fs.readFileSync(file, "utf8"), "original\n");
 	assert.equal(calls, 1);
+	const revision = `sha256:${createHash("sha256").update("original\n").digest("hex")}`;
+	const before = fs.statSync(file);
+	const saved = await (files.write as any)(target, "notes.md", "saved\n", true, undefined, { revision });
+	assert.equal(saved.revision, `sha256:${createHash("sha256").update("saved\n").digest("hex")}`);
+	assert.equal(fs.readFileSync(file, "utf8"), "saved\n");
+	assert.equal(fs.statSync(file).ino, before.ino);
+	assert.equal(fs.statSync(file).mode, before.mode);
+	const invalid = await (files.write as any)(target, "notes.md", "\ud800", true, undefined, { revision: saved.revision }).then(() => "success", (error: any) => error.code);
+	assert.notEqual(invalid, "success");
+	assert.equal(fs.readFileSync(file, "utf8"), "saved\n");
 } finally {
 	fs.rmSync(home, { recursive: true, force: true });
 }
