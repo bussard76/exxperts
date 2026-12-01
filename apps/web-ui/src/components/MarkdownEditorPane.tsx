@@ -329,7 +329,7 @@ function MarkdownEditorSurface({
 
 	useEffect(() => {
 		if (!editor) return;
-		editor.setEditable(canEdit && !readOnly);
+		editor.setEditable(canEdit && !readOnly, false);
 		contentSetterRef.current = (next: string) => {
 			if (editor.isDestroyed) return;
 			rawRef.current = next;
@@ -361,10 +361,10 @@ function MarkdownEditorSurface({
 	}, []);
 
 	useEffect(() => {
-		if (!canEdit || !isDirty || hasExternalUpdate || isSaving || guardOpen) return;
+		if (!canEdit || !isDirty || hasExternalUpdate || isSaving || guardOpen || saveError) return;
 		const timer = window.setTimeout(() => { if (!guardOpenRef.current) void save(); }, 1000);
 		return () => window.clearTimeout(timer);
-	}, [canEdit, guardOpen, hasExternalUpdate, isDirty, isSaving, save]);
+	}, [canEdit, guardOpen, hasExternalUpdate, isDirty, isSaving, save, saveError]);
 
 	const handlePreviewLinkClick = useCallback((event: MouseEvent<HTMLDivElement>) => {
 		if (!readOnly || !onPreviewLink) return;
@@ -427,6 +427,8 @@ export const MarkdownEditorPane = forwardRef(function MarkdownEditorPane({ agent
 	const [error, setError] = useState<string | null>(null);
 	const [conflictRevision, setConflictRevision] = useState<string | null>(null);
 	const [canEdit, setCanEdit] = useState(false);
+	const [localRecovery, setLocalRecovery] = useState(false);
+	const needsRecheckRef = useRef(false);
 	const surfaceRef = useRef<SurfaceHandle | null>(null);
 	const rawAreaRef = useRef<HTMLTextAreaElement | null>(null);
 	const rawSelectionRef = useRef<[number, number] | null>(null);
@@ -454,6 +456,8 @@ export const MarkdownEditorPane = forwardRef(function MarkdownEditorPane({ agent
 		setDirty(false);
 		dismissExternalUpdate();
 		setConflictRevision(null);
+		setLocalRecovery(false);
+		needsRecheckRef.current = false;
 		setError(null);
 		setPhase("ready");
 	}, [dismissExternalUpdate, setDirty]);
@@ -465,6 +469,8 @@ export const MarkdownEditorPane = forwardRef(function MarkdownEditorPane({ agent
 		draftRef.current = "";
 		setDraft("");
 		setCanEdit(false);
+		setLocalRecovery(false);
+		needsRecheckRef.current = false;
 		setPhase("loading");
 		setMode("edit");
 		setError(null);
@@ -482,7 +488,7 @@ export const MarkdownEditorPane = forwardRef(function MarkdownEditorPane({ agent
 	}, [agentId, conversationId, path, setLoadedFile]);
 
 	useEffect(() => {
-		if (!file || guardOpen || phase === "loading" || phase === "saving" || phase === "conflict") return;
+		if (!file || guardOpen || phase === "loading" || phase === "saving" || phase === "conflict" || phase === "error") return;
 		let active = true;
 		let checking = false;
 		const checkForExternalChange = async () => {
@@ -491,7 +497,9 @@ export const MarkdownEditorPane = forwardRef(function MarkdownEditorPane({ agent
 			try {
 				const latest = await getWorkspaceMarkdownFile(agentId, conversationId, path);
 				const current = fileRef.current;
-				if (!active || !current || latest.revision === current.revision) return;
+				if (!active || !current) return;
+				setCanEdit(!latest.readOnly);
+				if (latest.revision === current.revision) return;
 				const conflictDetected = reconcileServerContent(latest.content);
 				fileRef.current = latest;
 				setFile(latest);
@@ -513,26 +521,64 @@ export const MarkdownEditorPane = forwardRef(function MarkdownEditorPane({ agent
 	}, [agentId, conversationId, file, guardOpen, path, phase, reconcileServerContent]);
 
 	const persist = useCallback(async (content: string, revision: string): Promise<string | null> => {
-		if (!canEdit) return null;
+		if (!canEdit || localRecovery) return null;
 		setPhase("saving");
 		setError(null);
 		try {
+			if (needsRecheckRef.current) {
+				const latest = await getWorkspaceMarkdownFile(agentId, conversationId, path);
+				setCanEdit(!latest.readOnly);
+				if (latest.readOnly) throw new WorkspaceMarkdownApiError("Markdown writing is not enabled.", { status: 403, code: "markdown_write_forbidden" });
+				if (latest.revision !== revision) {
+					setConflictRevision(latest.revision);
+					setPhase("conflict");
+					return null;
+				}
+			}
 			const next = await putWorkspaceMarkdownFile(agentId, conversationId, path, content, revision);
-			setLoadedFile(next);
+			fileRef.current = next;
+			setFile(next);
+			setCanEdit(!next.readOnly);
+			needsRecheckRef.current = false;
+			setPhase("ready");
 			markSaved(next.content);
 			return next.revision;
 		} catch (cause) {
+			needsRecheckRef.current = true;
 			if (cause instanceof WorkspaceMarkdownApiError && (cause.status === 409 || cause.code === "revision_conflict")) {
 				setConflictRevision(cause.currentRevision ?? null);
 				setPhase("conflict");
 				setError(cause.message);
+			} else if (!(cause instanceof WorkspaceMarkdownApiError) || cause.code === "write_outcome_unknown") {
+				try {
+					const latest = await getWorkspaceMarkdownFile(agentId, conversationId, path);
+					setCanEdit(!latest.readOnly);
+					const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(content));
+					const submittedRevision = `sha256:${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+					if (latest.content === content && latest.revision === submittedRevision) {
+						fileRef.current = latest;
+						setFile(latest);
+						needsRecheckRef.current = false;
+						markSaved(latest.content);
+						setPhase("ready");
+						return latest.revision;
+					}
+					setConflictRevision(latest.revision);
+					setPhase("conflict");
+					setError("The write result is unknown and the file differs from the draft.");
+				} catch {
+					setCanEdit(false);
+					setLocalRecovery(true);
+					setPhase("error");
+					setError("The write result is unknown and the file cannot be checked. Your draft is retained.");
+				}
 			} else {
 				setPhase("error");
 				setError(errorMessage(cause));
 			}
 			return null;
 		}
-	}, [agentId, canEdit, conversationId, markSaved, path, setLoadedFile]);
+	}, [agentId, canEdit, conversationId, localRecovery, markSaved, path]);
 
 	const verifyAfterSave = useCallback(async () => {
 		try {
@@ -619,11 +665,12 @@ export const MarkdownEditorPane = forwardRef(function MarkdownEditorPane({ agent
 		try {
 			const latest = await getWorkspaceMarkdownFile(agentId, conversationId, path);
 			fileRef.current = latest;
-			setFile(latest);
+			setCanEdit(!latest.readOnly);
+			if (latest.readOnly) { setError("Markdown writing is not enabled."); return; }
 			dismissExternalUpdate();
 			setConflictRevision(null);
 			const saved = await persist(localDraft, latest.revision);
-			if (saved) surfaceRef.current?.markSaved(localDraft);
+			if (saved) { dismissExternalUpdate(); surfaceRef.current?.markSaved(localDraft); }
 			else setPhase("conflict");
 		} catch (cause) {
 			setPhase("conflict");
@@ -652,6 +699,7 @@ export const MarkdownEditorPane = forwardRef(function MarkdownEditorPane({ agent
 				</div>
 			</header>
 			{error && <p className="markdown-editor-error" role="alert">{error}</p>}
+			{localRecovery && <div className="markdown-editor-conflict"><button type="button" onClick={() => void navigator.clipboard.writeText(draftRef.current)}>Copy draft</button><button type="button" onClick={() => { if (window.confirm("The file may already have changed. Discard this local draft?")) { setDirty(false); onClose(); } }}>Discard local draft</button></div>}
 			<div className={mode === "raw" ? "markdown-editor-body markdown-editor-body-raw" : "markdown-editor-body"}>
 				{phase === "loading" && <p className="markdown-editor-placeholder">Loading file…</p>}
 				{phase !== "loading" && file && <div className={mode === "raw" ? "markdown-editor-surface markdown-editor-surface-raw" : "markdown-editor-surface"}><MarkdownEditorSurfaceWithRef key={`${conversationId}:${path}:${editorKey}`} ref={surfaceRef} resolveImageSrc={resolveImageSrc} content={draft} revision={file.revision} canEdit={canEdit} isDirty={isDirty} hasExternalUpdate={hasExternalUpdate || phase === "conflict"} isSaving={phase === "saving"} guardOpen={guardOpen} saveError={phase === "error"} readOnly={mode === "preview"} raw={mode === "raw" ? { taskActive: rawTaskActive, onTask: toggleRawTask } : undefined} onPreviewLink={handlePreviewLink} setDirty={setDirty} onDraftChange={handleDraftChange} onSave={persist} verifyAfterSave={verifyAfterSave} discardAndApplyExternal={discardAndApplyExternal} contentSetterRef={contentSetterRef} /></div>}
