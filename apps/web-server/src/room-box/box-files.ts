@@ -301,12 +301,14 @@ export class BoxFiles {
 		const roots = this.roots();
 		const program = fileProgram();
 		let ran: ProgramRun;
+		const request = JSON.stringify({ op, ...payload });
+		if (op === "write" && payload.checked && Buffer.byteLength(request) > 819200) throw new RoomFilesError("file_too_large", "Markdown request is too large.");
 		try {
 			ran = await this.box.runFileProgram({
 				rules: fileRules({ roots, writes: options.writes, closedBelow: this.fence.closedBelow(), asksNothing: this.fence.asksNothing, program: program.files }),
 				command: program.command,
 				cwd: this.fence.room?.path ?? path.dirname(target.real),
-				request: JSON.stringify({ op, ...payload }),
+				request,
 				signal: options.signal,
 				limitMs: options.limitMs ?? CALL_LIMIT_MS,
 				maxOutputBytes: options.maxOutputBytes ?? LISTING_LIMIT_BYTES,
@@ -372,10 +374,11 @@ export class BoxFiles {
 	/** Writes a file, making its folders, where the file program's rules let it (`fileRules`). */
 	async write(target: FencedPath, raw: string, content: string, overwrite: boolean, signal?: AbortSignal, checked?: { revision: string }): Promise<{ existed: boolean; revision?: string; bytes?: number }> {
 		try {
+			if (checked && (Buffer.byteLength(target.real) > 16384 || !/\.md$/i.test(target.real))) throw new RoomFilesError("invalid_content", "Invalid Markdown target.");
 			if (checked && (!/^sha256:[0-9a-f]{64}$/.test(checked.revision) || content.includes("\0") || Buffer.byteLength(content) > 131072 || Buffer.from(content, "utf8").toString("utf8") !== content)) throw new RoomFilesError("invalid_content", "Invalid Markdown content.");
 			const stat = (target as FencedPath & { stat?: fs.Stats }).stat;
 			if (checked && (!stat || !stat.isFile())) throw new RoomFilesError("file_changed", "File changed.");
-			const { header } = await this.call("write", { path: target.real, content, overwrite, requireZip: target.needsDeck, ...(checked ? { checked: { ...checked, dev: stat!.dev, ino: stat!.ino } } : {}) }, target, raw, { writes: true, signal });
+			const { header } = await this.call("write", { ...(checked ? { checked: { ...checked, dev: stat!.dev, ino: stat!.ino } } : {}), path: target.real, content, overwrite, requireZip: target.needsDeck }, target, raw, { writes: true, signal, ...(checked ? { maxOutputBytes: 4096 } : {}) });
 			if (checked) {
 				if (typeof header.revision !== "string" || !/^sha256:[0-9a-f]{64}$/.test(header.revision)) throw new BoxFault("the file program gave an invalid revision");
 				if (header.conflict === true) throw Object.assign(new RoomFilesError("revision_conflict", "File changed."), { currentRevision: header.revision });

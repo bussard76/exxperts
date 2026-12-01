@@ -361,8 +361,23 @@ function answer(header, bytes) {
 }
 
 const chunks = [];
-process.stdin.on("data", (chunk) => chunks.push(chunk));
+const checkedPrefix = Buffer.from('{"op":"write","checked":');
+let inputSize = 0;
+let checkedInput = false;
+let prefixDetermined = false;
+let refusedInput = false;
+process.stdin.on("data", (chunk) => {
+	inputSize += chunk.length;
+	if (refusedInput) return;
+	chunks.push(chunk);
+	if (!prefixDetermined && inputSize >= checkedPrefix.length) {
+		checkedInput = Buffer.concat(chunks, inputSize).subarray(0, checkedPrefix.length).equals(checkedPrefix);
+		prefixDetermined = true;
+	}
+	if (checkedInput && inputSize > 819200) { refusedInput = true; chunks.length = 0; }
+});
 process.stdin.on("end", () => {
+	if (refusedInput) { answer({ ok: false, code: "ETOOBIG" }); return; }
 	let request;
 	try {
 		request = JSON.parse(Buffer.concat(chunks).toString("utf8"));

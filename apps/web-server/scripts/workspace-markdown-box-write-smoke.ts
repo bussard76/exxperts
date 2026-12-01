@@ -19,10 +19,12 @@ fs.writeFileSync(file, "original\n");
 const policy = createPersistentRoomCapabilityPolicy({ agentId: "invented", conversationId: "invented-thread", repoRoot: process.cwd(), root: folder, workspaceAccessMode: "localFiles", source: "manual" });
 const fence = roomFence(policy, () => []);
 let calls = 0;
+let lastRequestBytes = 0;
 const box = {
 	spills: () => [], ownTemp: () => undefined,
 	runFileProgram: async (call: { request: string }) => {
 		calls++;
+		lastRequestBytes = Buffer.byteLength(call.request);
 		const worker = fileURLToPath(new URL("../src/room-box/file-worker.mjs", import.meta.url));
 		const result = spawnSync(process.execPath, [worker], { input: call.request });
 		assert.equal(result.status, 0, String(result.stderr));
@@ -70,6 +72,22 @@ try {
 	fs.unlinkSync(file);
 	await files.write(fencePath(fence, "notes.md", "write"), "notes.md", "legacy\n", true);
 	assert.equal(fs.readFileSync(file, "utf8"), "legacy\n");
+	const legacyRevision = `sha256:${createHash("sha256").update("legacy\n").digest("hex")}`;
+	const liveTarget = { ...fencePath(fence, "notes.md", "write"), stat: fs.statSync(file) };
+	const maximum = "\u0001".repeat(131072);
+	await (files.write as any)(liveTarget, "notes.md", maximum, true, undefined, { revision: legacyRevision });
+	assert.equal(fs.readFileSync(file, "utf8"), maximum);
+	assert.ok(lastRequestBytes <= 819200, `checked request is bounded, got ${lastRequestBytes}`);
+	const previousCalls = calls;
+	const enormousTarget = { ...liveTarget, real: path.join(folder, "x".repeat(819200) + ".md") };
+	await (files.write as any)(enormousTarget, "notes.md", maximum, true, undefined, { revision: legacyRevision }).then(() => assert.fail("oversized envelope accepted"), () => undefined);
+	assert.equal(calls, previousCalls, "oversized checked envelope is refused before dispatch");
+	const worker = fileURLToPath(new URL("../src/room-box/file-worker.mjs", import.meta.url));
+	const oversizedRequest = JSON.stringify({ op: "write", checked: { revision: legacyRevision }, path: file, content: "x".repeat(819201), overwrite: true });
+	const refused = spawnSync(process.execPath, [worker], { input: oversizedRequest, encoding: "utf8" });
+	assert.equal(refused.status, 0);
+	assert.equal(JSON.parse(refused.stdout).code, "ETOOBIG", "worker independently bounds checked input");
+	assert.equal(fs.readFileSync(file, "utf8"), maximum);
 } finally {
 	fs.rmSync(home, { recursive: true, force: true });
 }
