@@ -2076,7 +2076,12 @@ app.get("/ws", { websocket: true, exposeHeadRoute: false }, async (socket, req) 
 			const render = () => exchanges.map((entry) => `User: ${entry.prompt}\nAssistant: ${entry.answer}`).join("\n\n");
 			while (exchanges.length > 1 && render().length > 4000) exchanges.shift();
 			let context = render() || "[]";
-			if (context.length > 4000) context = context.slice(-4000);
+			if (context.length > 4000 && exchanges.length) {
+				const latest = exchanges[exchanges.length - 1]!;
+				const question = `User: ${latest.prompt}`;
+				const prefix = `${question}\nAssistant: `;
+				context = prefix.length > 4000 ? question : prefix + latest.answer.slice(Math.max(0, latest.answer.length - (4000 - prefix.length)));
+			}
 			suggestionRuns.set(key, { answerId, leader, controller });
 			const startedAt = Date.now();
 			let resultCode = "error";
