@@ -76,7 +76,8 @@ const connectorFile = (settings?: Record<string, unknown>) => ({ ...(settings ? 
 // --- The gateway plays the model: the turn's first leg makes the scripted calls, then it answers in words.
 type Call = { name: string; arguments: Record<string, unknown> };
 let script: Call[] = [];
-let requests: Array<{ body: string; toolResults: string[] }> = [];
+// Suggestions also call the gateway asynchronously, without the room tools.
+let requests: Array<{ body: string; toolResults: string[]; hasTools: boolean }> = [];
 // Every call of the smoke has its own id, across turns.
 let callsMade = 0;
 const sseChunk = (payload: unknown): string => `data: ${JSON.stringify(payload)}\n\n`;
@@ -88,7 +89,7 @@ const gateway = http.createServer((req, res) => {
 		const parsed = JSON.parse(body || "{}");
 		const messages: any[] = Array.isArray(parsed.messages) ? parsed.messages : [];
 		const after = messages.slice(messages.map((message) => message?.role).lastIndexOf("user") + 1);
-		requests.push({ body, toolResults: after.filter((message) => message?.role === "tool").map((message) => textOf(message.content)) });
+		requests.push({ body, toolResults: after.filter((message) => message?.role === "tool").map((message) => textOf(message.content)), hasTools: (parsed.tools ?? []).length > 0 });
 		const first = (parsed.tools ?? []).length > 0 && after.every((message) => message?.role !== "assistant");
 		res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
 		const base = { id: `cmpl_${requests.length}`, object: "chat.completion.chunk", created: Math.floor(Date.now() / 1000), model: String(parsed.model ?? MODEL.model) };
@@ -242,7 +243,7 @@ try {
 		const said = result?.text ?? "";
 		assert(said.startsWith("Form accept.") && said.endsWith(LINES.sent) && formLinesIn(said).length === 1, `the call that asked holds the connector's own answer, then the line, got ${JSON.stringify(said)}`);
 		assert(["Ada", "ada@example.com", "hotel.example.com", "Quiet room", "120.5"].every((typed) => !said.includes(typed)), "the line holds no value the person typed");
-		const toModel = requests.at(-1)?.toolResults.join("\n") ?? "";
+		const toModel = requests.filter((request) => request.hasTools).at(-1)?.toolResults.join("\n") ?? "";
 		assert(toModel.includes(LINES.sent), "the model reads the line");
 		window.ws.close();
 		console.log("ok 1d the call that asked tells the model the person sent the form, with no value typed");
@@ -285,7 +286,7 @@ try {
 		const note = declinedQuestionNoteText(card.title);
 		assert(eventsOf("away", "form")[0]?.action === "cancel", `nobody there: the connector is told the form was dismissed, got ${eventsOf("away", "form")[0]?.action}`);
 		assert(items.some((item) => item.kind === "system" && item.text === note), `the landing says a question came up while away, got ${JSON.stringify(items.filter((item) => item.kind === "system").map((item) => item.text))}`);
-		const toModel = requests.at(-1)?.toolResults.join("\n") ?? "";
+		const toModel = requests.filter((request) => request.hasTools).at(-1)?.toolResults.join("\n") ?? "";
 		assert(toModel.endsWith(LINES.nobody), `the model reads nobody answered, got ${JSON.stringify(toModel)}`);
 		console.log("ok 3 a form nobody is there for is declined as a question is today");
 	}
