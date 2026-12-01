@@ -72,6 +72,10 @@ After code changes, rebuild/repack/reinstall only when you need to test installe
 
 The app (`exxperts`, `./scripts/exxperts-web`, or the desktop app) is the one product surface: persistent rooms and the memory lifecycle. Everything a person sets up, from provider sign-in to connectors, web search and remote access, is in the app's Settings.
 
+## Workspace file previews
+
+Markdown files opened from the workspace browser render in a read-only tab using the existing Markdown renderer. Plain text and JSON files remain text previews.
+
 ## How prompts are assembled
 
 **Persistent rooms (web)** boot from four code-assembled layers (L0

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { apiFetch } from "../api";
+import { MarkdownRenderer } from "./Markdown";
 
 function formatted(path: string, text: string): string {
 	if (!/\.json$/i.test(path)) return text;
@@ -26,5 +27,5 @@ export function WorkspaceTextPreview({ agentId, conversationId, path }: { agentI
 		return () => controller.abort();
 	}, [agentId, conversationId, path, identity]);
 	if (loadedFor !== identity) return <div className="workspace-preview-text"><p>Loading preview…</p></div>;
-	return <div className="workspace-preview-text">{text !== null ? <pre>{text}</pre> : <p>{error ?? "Loading preview…"}</p>}</div>;
+	return <div className="workspace-preview-text">{text !== null ? /\.md$/i.test(path) ? <div className="md workspace-preview-markdown"><MarkdownRenderer>{text}</MarkdownRenderer></div> : <pre>{text}</pre> : <p>{error ?? "Loading preview…"}</p>}</div>;
 }
