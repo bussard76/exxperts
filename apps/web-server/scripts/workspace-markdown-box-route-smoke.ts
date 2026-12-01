@@ -23,27 +23,31 @@ const { app } = await import("../src/server-app.js");
 await import("../src/server-hooks.js");
 await import("../src/room-settings-routes.js");
 const { createPersistentAgentFromScaffoldInput, writePersistentAgentThread } = await import("../src/persistent-agents.js");
-const { createPersistentRoomDefaultCapabilityPolicy, writePersistentRoomDefaultCapabilityPolicy } = await import("../src/persistent-room-workspace-policy.js");
+const { createPersistentRoomDefaultCapabilityPolicy, writePersistentRoomDefaultCapabilityPolicy, deletePersistentRoomDefaultCapabilityPolicy } = await import("../src/persistent-room-workspace-policy.js");
 const { setRoomBoxForTests } = await import("../src/room-box/box-available.js");
 const { ProgramEnded } = await import("../src/room-box/box-files.js");
 const { persistentRoomLiveSessions, registerWorkspaceBox } = await import("../src/room-live-sessions.js");
 try {
 	const id = createPersistentAgentFromScaffoldInput({ displayName: "Invented Room", userName: "Example", preferredUserAddress: "Example" }).agent.id;
 	writePersistentAgentThread(id, "invented-thread", { state: "standby", origin: "home", model: { provider: "openai-compatible", model: "invented", label: "Invented" }, items: [] });
-	writePersistentRoomDefaultCapabilityPolicy(createPersistentRoomDefaultCapabilityPolicy({ agentId: id, root: folder, repoRoot: process.cwd(), displayLabel: "Invented" }));
+	const policy = createPersistentRoomDefaultCapabilityPolicy({ agentId: id, root: folder, repoRoot: process.cwd(), displayLabel: "Invented" });
+	writePersistentRoomDefaultCapabilityPolicy(policy);
 	setRoomBoxForTests({ platform: "darwin", windows: null });
 	const owner = { connectionId: "owner", conversationId: "invented-thread" } as any;
 	persistentRoomLiveSessions.set(id, owner);
 	let unknown = false, writes = 0;
+	let pause: string | null = null;
+	let started: (() => void) | undefined, release: (() => void) | undefined;
 	const box = { spills: () => [], ownTemp: () => undefined, runFileProgram: async (call: { request: string }) => {
 		const request = JSON.parse(call.request);
+		if (pause === request.op) { pause = null; started?.(); await new Promise<void>((resolve) => { release = resolve; }); }
 		const worker = fileURLToPath(new URL("../src/room-box/file-worker.mjs", import.meta.url));
 		const result = spawnSync(process.execPath, [worker], { input: call.request });
 		assert.equal(result.status, 0);
 		if (request.op === "write") { writes++; if (unknown) throw new ProgramEnded("time"); }
 		return { output: result.stdout, ended: "exit code 0", errorOutput: result.stderr };
 	} } as any;
-	const remove = registerWorkspaceBox(id, "invented-thread", box, owner);
+	let remove = registerWorkspaceBox(id, "invented-thread", box, owner);
 	try {
 		const url = `/api/persistent-agents/${id}/workspace-markdown?conversationId=invented-thread&path=notes.md`;
 		const read = await app.inject({ method: "GET", url, headers: SMOKE_AUTH_HEADERS });
@@ -55,5 +59,47 @@ try {
 		assert.equal(writes, 1);
 		assert.equal(fs.readFileSync(file, "utf8"), "saved\n");
 		assert.equal("revision" in put.json(), false);
+		unknown = false;
+		const afterUnknown = await app.inject({ method: "GET", url, headers: SMOKE_AUTH_HEADERS });
+		assert.equal(afterUnknown.statusCode, 200, afterUnknown.body);
+		pause = "preview-read";
+		let armed = new Promise<void>((resolve) => { started = resolve; });
+		const revokedRequest = app.inject({ method: "PUT", url, headers: SMOKE_AUTH_HEADERS, payload: { content: "forbidden\n", revision: afterUnknown.json().revision } });
+		await armed;
+		deletePersistentRoomDefaultCapabilityPolicy(id);
+		release?.();
+		const revoked = await revokedRequest;
+		assert.equal(revoked.statusCode, 403, revoked.body);
+		assert.equal(revoked.json().code, "grant_changed");
+		assert.equal(writes, 1, "revocation before dispatch prevents a checked write");
+		assert.equal(fs.readFileSync(file, "utf8"), "saved\n");
+		writePersistentRoomDefaultCapabilityPolicy(policy);
+		const beforeConflict = await app.inject({ method: "GET", url, headers: SMOKE_AUTH_HEADERS });
+		assert.equal(beforeConflict.statusCode, 200, beforeConflict.body);
+		pause = "write";
+		armed = new Promise<void>((resolve) => { started = resolve; });
+		const changedRequest = app.inject({ method: "PUT", url, headers: SMOKE_AUTH_HEADERS, payload: { content: "must not win\n", revision: beforeConflict.json().revision } });
+		await armed;
+		fs.writeFileSync(file, "outside\n");
+		remove();
+		release?.();
+		const changed = await changedRequest;
+		assert.equal(changed.statusCode, 503, changed.body);
+		assert.equal("currentRevision" in changed.json(), false, "changed binding must not disclose a conflict revision");
+		assert.equal(fs.readFileSync(file, "utf8"), "outside\n");
+		remove = registerWorkspaceBox(id, "invented-thread", box, owner);
+		const beforeRevoke = await app.inject({ method: "GET", url, headers: SMOKE_AUTH_HEADERS });
+		assert.equal(beforeRevoke.statusCode, 200, beforeRevoke.body);
+		pause = "write";
+		armed = new Promise<void>((resolve) => { started = resolve; });
+		const afterDispatchRequest = app.inject({ method: "PUT", url, headers: SMOKE_AUTH_HEADERS, payload: { content: "sent\n", revision: beforeRevoke.json().revision } });
+		await armed;
+		deletePersistentRoomDefaultCapabilityPolicy(id);
+		release?.();
+		const afterDispatch = await afterDispatchRequest;
+		assert.equal(afterDispatch.statusCode, 503, afterDispatch.body);
+		assert.equal(afterDispatch.json().code, "write_outcome_unknown");
+		assert.equal("revision" in afterDispatch.json(), false);
+		assert.equal(fs.readFileSync(file, "utf8"), "sent\n");
 	} finally { remove(); persistentRoomLiveSessions.delete(id); }
 } finally { setRoomBoxForTests(null); await app.close(); fs.rmSync(home, { recursive: true, force: true }); }
