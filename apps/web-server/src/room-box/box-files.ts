@@ -370,9 +370,16 @@ export class BoxFiles {
 	}
 
 	/** Writes a file, making its folders, where the file program's rules let it (`fileRules`). */
-	async write(target: FencedPath, raw: string, content: string, overwrite: boolean, signal?: AbortSignal): Promise<{ existed: boolean }> {
+	async write(target: FencedPath, raw: string, content: string, overwrite: boolean, signal?: AbortSignal, checked?: { revision: string }): Promise<{ existed: boolean; revision?: string; bytes?: number }> {
 		try {
-			return (await this.call("write", { path: target.real, content, overwrite, requireZip: target.needsDeck }, target, raw, { writes: true, signal })).header as { existed: boolean };
+			if (checked && (!/^sha256:[0-9a-f]{64}$/.test(checked.revision) || content.includes("\0") || Buffer.byteLength(content) > 131072 || Buffer.from(content, "utf8").toString("utf8") !== content)) throw new RoomFilesError("invalid_content", "Invalid Markdown content.");
+			const { header } = await this.call("write", { path: target.real, content, overwrite, requireZip: target.needsDeck, ...(checked ? { checked } : {}) }, target, raw, { writes: true, signal });
+			if (checked) {
+				if (typeof header.revision !== "string" || !/^sha256:[0-9a-f]{64}$/.test(header.revision)) throw new BoxFault("the file program gave an invalid revision");
+				if (header.conflict === true) throw Object.assign(new RoomFilesError("revision_conflict", "File changed."), { currentRevision: header.revision });
+				if (header.existed !== true || header.bytes !== Buffer.byteLength(content)) throw new BoxFault("the file program gave an invalid write result");
+			}
+			return header as { existed: boolean; revision?: string; bytes?: number };
 		} catch (error) {
 			// A deck's name with nothing there is a new file of a key's name: closed, as the fence closes it.
 			if (target.needsDeck && error instanceof RoomFilesError && error.code === "path_not_found") throw refusal("ENOTZIP", target, raw);

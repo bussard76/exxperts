@@ -6,6 +6,7 @@
 //
 // Node's built-ins only, and no secret: the server trusts nothing here but the bytes.
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 
 const { O_RDONLY, O_WRONLY, O_RDWR, O_CREAT, O_EXCL, O_NOFOLLOW } = fs.constants;
@@ -281,8 +282,28 @@ const ops = {
 	 * deck's name changes only an existing deck. No link at the last part is followed;
 	 * folders are made only when one is missing.
 	 */
-	write({ path: target, content, overwrite, requireZip }) {
+	write({ path: target, content, overwrite, requireZip, checked }) {
 		const bytes = Buffer.from(content, "utf8");
+		if (checked) {
+			const fd = fs.openSync(target, O_RDWR | O_NOFOLLOW | NO_WAIT);
+			try {
+				const stat = fs.fstatSync(fd);
+				if (!stat.isFile()) throw new Refused("ENOTFILE");
+				if (stat.size > 131072 || bytes.length > 131072) throw new Refused("ETOOBIG");
+				const current = readAll(fd, stat.size);
+				if (current.length !== stat.size || !Buffer.from(current.toString("utf8"), "utf8").equals(current) || current.includes(0)) throw new Refused("EINVALID");
+				if (!Buffer.from(bytes.toString("utf8"), "utf8").equals(bytes) || bytes.includes(0)) throw new Refused("EINVALID");
+				const revision = `sha256:${createHash("sha256").update(current).digest("hex")}`;
+				const latest = fs.lstatSync(target);
+				if (!latest.isFile() || latest.dev !== stat.dev || latest.ino !== stat.ino) throw new Refused("ECHANGED");
+				if (revision !== checked.revision) return { header: { conflict: true, revision } };
+				if (!fitsOnDisk(target, bytes.length)) throw new Refused("ENOROOM");
+				fs.ftruncateSync(fd, 0);
+				let at = 0;
+				while (at < bytes.length) at += fs.writeSync(fd, bytes, at, bytes.length - at, at);
+				return { header: { existed: true, bytes: bytes.length, revision: `sha256:${createHash("sha256").update(bytes).digest("hex")}` } };
+			} finally { fs.closeSync(fd); }
+		}
 		if (!requireZip) {
 			try {
 				const fd = withFolders(target, () => fs.openSync(target, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | NO_WAIT, 0o644));
