@@ -175,6 +175,7 @@ function MarkdownEditorSurface({
 	const revisionRef = useRef(revision);
 	revisionRef.current = revision;
 	const saveInFlightRef = useRef<Promise<boolean> | null>(null);
+	const saveInGuardRef = useRef(false);
 	const headerSaveRef = useRef<(() => Promise<boolean>) | null>(null);
 	const searchStateRef = useRef<SearchDecorationState | null>(null);
 	const resolveImageSrcRef = useRef(resolveImageSrc);
@@ -231,9 +232,13 @@ function MarkdownEditorSurface({
 	editorRef.current = editor;
 
 	const save = useCallback(async (): Promise<boolean> => {
-		if (saveInFlightRef.current) return saveInFlightRef.current;
+		if (saveInFlightRef.current) {
+			if (guardOpenRef.current) saveInGuardRef.current = true;
+			return saveInFlightRef.current;
+		}
 		const current = editorRef.current;
 		if (!current || !canEdit || hasExternalUpdate) return false;
+		saveInGuardRef.current = guardOpenRef.current;
 		const request = (async () => {
 			while (true) {
 				const markdown = editorMarkdown(current);
@@ -257,13 +262,14 @@ function MarkdownEditorSurface({
 				onDraftChange(latest);
 				userEditedRef.current = true;
 				setDirty(true);
+				if (guardOpenRef.current && !saveInGuardRef.current) return true;
 			}
 		})();
 		saveInFlightRef.current = request;
 		try {
 			return await request;
 		} finally {
-			if (saveInFlightRef.current === request) saveInFlightRef.current = null;
+			if (saveInFlightRef.current === request) { saveInFlightRef.current = null; saveInGuardRef.current = false; }
 		}
 	}, [canEdit, hasExternalUpdate, onDraftChange, onSave, setDirty]);
 	headerSaveRef.current = save;

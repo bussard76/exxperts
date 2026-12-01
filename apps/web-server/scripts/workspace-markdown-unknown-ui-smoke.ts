@@ -222,6 +222,72 @@ try {
 		assert(events.indexOf("read") >= 0 && events.indexOf("read") < events.indexOf("retry"), "an authorized reread precedes retry");
 		assert(await raw.inputValue() === newer, "newer draft survives reconciliation");
 		await page.unroute("**/workspace-markdown?**");
+
+		let releaseGuard!: () => void;
+		let beganGuard!: () => void;
+		const heldGuard = new Promise<void>((resolve) => { releaseGuard = resolve; });
+		const guardWrite = new Promise<void>((resolve) => { beganGuard = resolve; });
+		let guardedPuts = 0;
+		const committed = "# Already dispatched\n";
+		await page.route("**/workspace-markdown?**", async (route) => {
+			if (route.request().method() !== "PUT") return route.continue();
+			guardedPuts++;
+			if (guardedPuts === 1) {
+				const response = await route.fetch();
+				assert(response.ok(), "the first guarded write completed");
+				beganGuard();
+				await heldGuard;
+				return route.fulfill({ response });
+			}
+			await route.continue();
+		});
+		await raw.fill(committed);
+		await guardWrite;
+		await raw.fill("# Newer draft to discard\n");
+		await tree.locator(".workspace-file-browser-file", { hasText: "todo.md" }).click();
+		const guard = page.getByRole("dialog", { name: "Unsaved Markdown changes" });
+		await guard.getByRole("button", { name: "Discard changes" }).click();
+		releaseGuard();
+		await guard.waitFor({ state: "hidden" });
+		await page.waitForTimeout(1500);
+		assert(guardedPuts === 1, `Discard cannot send a later draft, got ${guardedPuts} PUTs`);
+		assert(fs.readFileSync(notes, "utf8") === committed, "Discard retains only the already-dispatched snapshot");
+		await page.unroute("**/workspace-markdown?**");
+
+		await openNotes();
+		await page.getByRole("button", { name: "RAW", exact: true }).click();
+		let releaseSave!: () => void;
+		let beganSave!: () => void;
+		const heldSave = new Promise<void>((resolve) => { releaseSave = resolve; });
+		const firstSave = new Promise<void>((resolve) => { beganSave = resolve; });
+		let savePuts = 0;
+		const sent = "# First guarded save\n";
+		const pending = "# Newer guarded save\n";
+		const sentRevision = `sha256:${createHash("sha256").update(sent).digest("hex")}`;
+		await page.route("**/workspace-markdown?**", async (route) => {
+			if (route.request().method() !== "PUT") return route.continue();
+			savePuts++;
+			if (savePuts === 1) {
+				const response = await route.fetch();
+				assert(response.ok(), "first guarded snapshot was written");
+				beganSave();
+				await heldSave;
+				return route.fulfill({ response });
+			}
+			const request = route.request().postDataJSON();
+			assert(request.revision === sentRevision && request.content === pending, "guard Save checks and sends the newer draft");
+			await route.continue();
+		});
+		await raw.fill(sent);
+		await firstSave;
+		await raw.fill(pending);
+		await tree.locator(".workspace-file-browser-file", { hasText: "todo.md" }).click();
+		await guard.getByRole("button", { name: "Save and continue" }).click();
+		releaseSave();
+		await guard.waitFor({ state: "hidden" });
+		await waitUntil(() => fs.readFileSync(notes, "utf8") === pending, "guard Save commits the newer draft");
+		assert(savePuts === 2, `guard Save sends the two snapshots, got ${savePuts} PUTs`);
+		await page.unroute("**/workspace-markdown?**");
 	} finally {
 		await browser.close();
 	}
