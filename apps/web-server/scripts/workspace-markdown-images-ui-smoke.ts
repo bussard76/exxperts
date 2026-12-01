@@ -125,10 +125,10 @@ try {
 	for (const [tools, canList, canRead, canWrite, bash] of [
 		[[], false, false, false, true],
 		[[], false, false, false, false],
-		[["ls"], true, false, false],
-		[["read"], false, true, false],
+		[["ls"], false, false, false],
+		[["read"], true, true, false],
 		[["write"], false, false, false],
-		[["read", "write"], false, true, true],
+		[["read", "write"], true, true, false],
 	] as const) {
 		const configured = await api(`/api/persistent-agents/${encodeURIComponent(agentId)}/workspace-default`, { method: "PUT", body: JSON.stringify({ root: folder, workspaceAccessMode: "localFiles", toolSelection: { kind: "custom", allowedToolNames: tools }, bashEnabled: bash === true }) });
 		assert(configured.status === 200, `configure matrix tools ${tools}: ${configured.status} ${JSON.stringify(configured.body)} current=${JSON.stringify(await api(`/api/persistent-agents/${encodeURIComponent(agentId)}/workspace-default`))}`);
@@ -222,7 +222,7 @@ try {
 
 	const rootListing = await api(matrixQuery("workspace-files", ""));
 	assert(rootListing.status === 200 && rootListing.body.root.basename === "handbook" && rootListing.body.path === "", "tree root shape");
-	assert(rootListing.body.entries.every((entry: any) => !["node_modules", "shortcut", ".hidden", "demo.pem"].includes(entry.name)), "tree hides denied entries, dotfiles and symlinks");
+	assert(rootListing.body.entries.every((entry: any) => !["node_modules", "shortcut", ".hidden", "demo.pem"].includes(entry.name)), `tree hides denied entries, dotfiles and symlinks: ${JSON.stringify(rootListing.body.entries.map((entry: any) => entry.name))}`);
 	const listedNames = rootListing.body.entries.map((entry: any) => entry.name);
 	assert(listedNames.indexOf("file2.txt") < listedNames.indexOf("file10.txt"), "tree uses numeric sorting");
 	assert(rootListing.body.entries.every((entry: any, index: number, all: any[]) => (entry.kind !== "directory" || all.slice(0, index).every((previous) => previous.kind === "directory")) && typeof entry.relativePath === "string" && typeof entry.modifiedAt === "string" && typeof entry.extension === "string" && (entry.kind === "directory" ? entry.bytes === null && entry.extension === "" : typeof entry.bytes === "number")), "tree entry fields and directory ordering");

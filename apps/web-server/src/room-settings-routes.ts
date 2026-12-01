@@ -8,7 +8,7 @@ import type { FolderWait } from "./room-box/windows/folder-wait.js";
 import { MAINTENANCE_DIAGNOSTICS_KEEP, MAINTENANCE_DIAGNOSTICS_DEFAULT_LIMIT, listMaintenanceDiagnostics, exportMaintenanceDiagnostics } from "./maintenance-diagnostics.js";
 import { createPersistentAgentInstance, getPersistentAgentThread, saveWithOpenConversationCheck, getPersistentRoomInstructionsView, savePersistentRoomGlobalInstructionsEnabled, savePersistentRoomInstructions } from "./persistent-agents.js";
 import { normalizePersistentRoomWorkspaceToolSelectionInput } from "./persistent-room-tool-policy.js";
-import { PersistentRoomWorkspacePolicyError, assertPersistentRoomWorkspaceDefaultMutable, type PersistentRoomCapabilityPolicy, persistentRoomCapabilityPolicyView, readPersistentRoomCapabilityPolicy, PERSISTENT_ROOM_WORKSPACE_POLICY_STORAGE_SOURCE, deletePersistentRoomCapabilityPolicy, readPersistentRoomDefaultCapabilityPolicy, PERSISTENT_ROOM_WORKSPACE_DEFAULT_STORAGE_SOURCE, missingPersistentRoomWorkspaceRootWarnings, normalizePersistentRoomWorkspaceAccessModeInput, createPersistentRoomDefaultCapabilityPolicy, updatePersistentRoomCapabilityPolicyWorkspaceSettings, writePersistentRoomDefaultCapabilityPolicy, deletePersistentRoomDefaultCapabilityPolicy, createPersistentRoomCapabilityPolicy, writePersistentRoomCapabilityPolicy, persistentRoomCommandsStartOn, PERSISTENT_ROOM_WORKSPACE_DEFAULT_CONVERSATION_ID, resolvePersistentRoomEffectiveWorkspacePolicy } from "./persistent-room-workspace-policy.js";
+import { PersistentRoomWorkspacePolicyError, assertPersistentRoomWorkspaceDefaultMutable, type PersistentRoomCapabilityPolicy, persistentRoomCapabilityPolicyView, readPersistentRoomCapabilityPolicy, PERSISTENT_ROOM_WORKSPACE_POLICY_STORAGE_SOURCE, deletePersistentRoomCapabilityPolicy, readPersistentRoomDefaultCapabilityPolicy, PERSISTENT_ROOM_WORKSPACE_DEFAULT_STORAGE_SOURCE, missingPersistentRoomWorkspaceRootWarnings, normalizePersistentRoomWorkspaceAccessModeInput, createPersistentRoomDefaultCapabilityPolicy, updatePersistentRoomCapabilityPolicyWorkspaceSettings, writePersistentRoomDefaultCapabilityPolicy, deletePersistentRoomDefaultCapabilityPolicy, hashPersistentRoomPath, createPersistentRoomCapabilityPolicy, writePersistentRoomCapabilityPolicy, persistentRoomCommandsStartOn, PERSISTENT_ROOM_WORKSPACE_DEFAULT_CONVERSATION_ID, resolvePersistentRoomEffectiveWorkspacePolicy } from "./persistent-room-workspace-policy.js";
 import { readPersistentRoomMaintenanceSettings, writePersistentRoomMaintenanceSettings } from "./persistent-room-maintenance-settings.js";
 import { settleMemoryBudget } from "./memory-entries-store.js";
 import { readPersistentRoomBashSettings, unprotectedRoomOnAuto, writePersistentRoomBashSettings } from "./persistent-room-bash-settings.js";
@@ -815,6 +815,7 @@ app.get("/api/persistent-agents/:id/workspace-files", async (req, reply) => {
 					if (!getPersistentAgentThread(id, conversationId)) throw new Error("Conversation unavailable.");
 					const current = resolvePersistentRoomEffectiveWorkspacePolicy(id, conversationId);
 					if (current.source !== effectivePolicy.source || !current.policy || !current.workspaceToolsEnabled || !current.policy.modes.read || !current.allowedToolNames.includes("read") || current.fingerprint.value !== effectivePolicy.fingerprint.value || JSON.stringify(current.policy) !== initialPolicy) throw new Error("Workspace changed.");
+					if (current.source !== "room-files" && current.policy.roots.some((root) => hashPersistentRoomPath(fs.realpathSync.native(root.path)).value !== root.pathHash.value)) throw new Error("Workspace changed.");
 					return current.policy;
 				} catch { throw Object.assign(new Error("Workspace changed."), { code: "grant_changed" }); }
 			};
@@ -924,6 +925,7 @@ function browserWorkspaceAccess(id: string, conversationId: string, initial: Ret
 				if (!getPersistentAgentThread(id, conversationId)) throw new Error("Conversation unavailable.");
 				const policy = resolvePersistentRoomEffectiveWorkspacePolicy(id, conversationId);
 				if (policy.source !== initial.source || !policy.policy || !policy.workspaceToolsEnabled || !policy.policy.modes.read || !policy.allowedToolNames.includes("read") || policy.fingerprint.value !== initial.fingerprint.value || JSON.stringify(policy.policy) !== originalPolicy) throw new Error("Workspace changed.");
+				if (policy.source !== "room-files" && policy.policy.roots.some((root) => hashPersistentRoomPath(fs.realpathSync.native(root.path)).value !== root.pathHash.value)) throw new Error("Workspace changed.");
 				return policy.policy;
 			} catch { throw Object.assign(new Error("Workspace changed."), { code: "grant_changed" }); }
 		},
