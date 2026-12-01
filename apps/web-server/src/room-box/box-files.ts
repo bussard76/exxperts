@@ -373,7 +373,9 @@ export class BoxFiles {
 	async write(target: FencedPath, raw: string, content: string, overwrite: boolean, signal?: AbortSignal, checked?: { revision: string }): Promise<{ existed: boolean; revision?: string; bytes?: number }> {
 		try {
 			if (checked && (!/^sha256:[0-9a-f]{64}$/.test(checked.revision) || content.includes("\0") || Buffer.byteLength(content) > 131072 || Buffer.from(content, "utf8").toString("utf8") !== content)) throw new RoomFilesError("invalid_content", "Invalid Markdown content.");
-			const { header } = await this.call("write", { path: target.real, content, overwrite, requireZip: target.needsDeck, ...(checked ? { checked } : {}) }, target, raw, { writes: true, signal });
+			const stat = (target as FencedPath & { stat?: fs.Stats }).stat;
+			if (checked && (!stat || !stat.isFile())) throw new RoomFilesError("file_changed", "File changed.");
+			const { header } = await this.call("write", { path: target.real, content, overwrite, requireZip: target.needsDeck, ...(checked ? { checked: { ...checked, dev: stat!.dev, ino: stat!.ino } } : {}) }, target, raw, { writes: true, signal });
 			if (checked) {
 				if (typeof header.revision !== "string" || !/^sha256:[0-9a-f]{64}$/.test(header.revision)) throw new BoxFault("the file program gave an invalid revision");
 				if (header.conflict === true) throw Object.assign(new RoomFilesError("revision_conflict", "File changed."), { currentRevision: header.revision });
