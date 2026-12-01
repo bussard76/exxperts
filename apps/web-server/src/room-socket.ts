@@ -791,6 +791,7 @@ app.get("/ws", { websocket: true, exposeHeadRoute: false }, async (socket, req) 
 		suggestionPrompt: string;
 		suggestionAnswer: string;
 		suggestionLastTextAt?: number;
+		suggestionCompletedAt?: number;
 		/** When the turn began (epoch ms), from the active-turn record. */
 		startedAt?: number;
 		terminalReason?: PersistentWebTurnTerminalReason;
@@ -2042,11 +2043,12 @@ app.get("/ws", { websocket: true, exposeHeadRoute: false }, async (socket, req) 
 		const started = performance.now();
 		const sequence = enabled ? (suggestionPhaseSequence = suggestionPhaseSequence % 1_000_000 + 1) : 0;
 		const lastText = activePersistentWebTurn?.suggestionLastTextAt;
+		const completedAt = activePersistentWebTurn?.suggestionCompletedAt;
 		let preflightMs = 0, callMs = 0, deliveryMs = 0, contextLength = 0, itemCount = 0;
 		let outcome = "preflight_error";
 		const duration = (value: number) => Math.min(86_400_000, Math.max(0, Math.round(value)));
 		const report = () => {
-			if (enabled) console.log(JSON.stringify({ event: "suggestion_phase", sequence, outcome, lastTextToCompleteMs: lastText === undefined ? null : duration(started - lastText), preflightMs, callMs, deliveryMs, answerLength: Math.min(answer.length, 1_000_000), contextLength, items: itemCount }));
+			if (enabled) console.log(JSON.stringify({ event: "suggestion_phase", sequence, outcome, lastTextToCompleteMs: lastText === undefined || completedAt === undefined ? null : duration(completedAt - lastText), preflightMs, callMs, deliveryMs, answerLength: Math.min(answer.length, 1_000_000), contextLength, items: itemCount }));
 		};
 		try {
 			const leader = detachedFromClient ? detachedCookingHandle?.adopterConnectionId : connectionId;
@@ -2906,7 +2908,7 @@ ${lines.join("\n")}`;
 		}
 		const projectAgentEventForWebClient = createWebClientEventProjector();
 		session.subscribe((event) => {
-			if (process.env.EXXETA_SUGGESTION_PHASES === "1" && activePersistentWebTurn && event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") activePersistentWebTurn.suggestionLastTextAt = performance.now();
+			if (process.env.EXXETA_SUGGESTION_PHASES === "1" && activePersistentWebTurn && event.type === "message_update" && event.assistantMessageEvent.type === "text_delta" && event.assistantMessageEvent.delta.length > 0) activePersistentWebTurn.suggestionLastTextAt = performance.now();
 			if (activePersistentWebTurn && !activePersistentWebTurn.promptSettled) noteTurnProgress(event as { type?: string; toolCallId?: string });
 			// A keyed turn's frames name the item each opens, and its step log keeps the answer by stretch.
 			const keyedSteps = keyedTurn && activePersistentWebTurn && keyedTurn.steps === turnSteps ? turnSteps : null;
@@ -2994,6 +2996,7 @@ ${lines.join("\n")}`;
 			sendTurnFrame({ type: "event", event: credentialKey || failure || retryModel || retrying || endedBy ? { ...projected, ...(credentialKey ? { credentialKey } : {}), ...(failure ? { failure } : {}), ...(retryModel ? { model: retryModel } : {}), ...(failure === "quota" ? { quotaWay: quotaWayOf(String(ended?.provider ?? ""), String(ended?.errorMessage ?? "")) } : {}), ...(retrying ? { retrying: true } : {}), ...(endedBy ? { endedBy } : {}) } : projected });
 			if (event.type === "agent_end" && !retrying && lastAttempt?.role === "assistant" && lastAttempt.stopReason !== "error" && lastAttempt.stopReason !== "aborted" && !emptyAnswer(lastAttempt) && activePersistentWebTurn && !activePersistentWebTurn.terminalReason && !activePersistentWebTurn.answerCompleted && suggestionVersions.get(answerNoteKey()) === activePersistentWebTurn.suggestionVersion) {
 				activePersistentWebTurn.answerCompleted = true;
+				if (process.env.EXXETA_SUGGESTION_PHASES === "1") activePersistentWebTurn.suggestionCompletedAt = performance.now();
 				sendAnswerLifecycle("complete", activePersistentWebTurn.answerId);
 				if (!thinkingSweepLab) generateSuggestions(activePersistentWebTurn.answerId, lastAttempt.provider, activePersistentWebTurn.suggestionPrompt, activePersistentWebTurn.suggestionAnswer);
 			}
