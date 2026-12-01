@@ -96,12 +96,13 @@ try {
 		const tree = page.locator(".sidebar-workspace-files");
 		const openNotes = async () => { await tree.locator(".workspace-file-browser-file", { hasText: "notes.md" }).click({ timeout: 15_000 }); };
 		const raw = page.getByRole("textbox", { name: "Raw Markdown source" });
-		const status = page.locator(".workspace-preview-content:not([hidden]) .markdown-editor-status");
+		const pane = page.locator(".workspace-preview-content:not([hidden])");
+		const status = pane.locator(".markdown-editor-status");
 		const initialRead = page.waitForResponse((response) => response.url().includes("/workspace-markdown?") && response.request().method() === "GET");
 		await openNotes();
 		const markdownUrl = new URL((await initialRead).url());
 		const markdownRoute = markdownUrl.pathname + markdownUrl.search;
-		await page.locator(".markdown-editor-tiptap .ProseMirror").waitFor();
+		await pane.locator(".markdown-editor-tiptap .ProseMirror").waitFor();
 
 		// A navigation choice held beyond the autosave delay must still discard the draft.
 		await page.getByRole("button", { name: "RAW", exact: true }).click();
@@ -170,23 +171,33 @@ try {
 			{ afterWrite: false, choice: "Discard changes" },
 			{ afterWrite: true, choice: "Discard changes" },
 		]) {
+			console.log(`  held write: ${choice}, afterWrite=${afterWrite}`);
 			let release!: () => void;
 			let started!: () => void;
 			const held = new Promise<void>((resolve) => { release = resolve; });
 			const startedPut = new Promise<void>((resolve) => { started = resolve; });
 			let intercepted = false;
+			let puts = 0;
 			await page.route("**/workspace-markdown?**", async (route) => {
-				if (route.request().method() !== "PUT" || intercepted) return route.continue();
+				if (route.request().method() !== "PUT") return route.continue();
+				puts++;
+				if (intercepted) return route.continue();
 				intercepted = true;
 				if (afterWrite) {
 					const response = await route.fetch();
+					assert(response.ok(), "held write completed successfully");
+					assert(fs.readFileSync(notes, "utf8") === NOTES + "in flight", "submitted bytes are on disk before the guard");
 					started();
 					await held;
 					await route.fulfill({ response });
 				} else {
+					assert(fs.readFileSync(notes, "utf8") === NOTES, "old bytes remain before the held write is forwarded");
 					started();
 					await held;
-					await route.continue();
+					const response = await route.fetch();
+					assert(response.ok(), "forwarded write completed successfully");
+					assert(fs.readFileSync(notes, "utf8") === NOTES + "in flight", "forwarded submitted bytes are on disk");
+					await route.fulfill({ response });
 				}
 			});
 			await raw.fill(NOTES + "in flight");
@@ -204,15 +215,15 @@ try {
 			}
 			await guard.waitFor({ state: "hidden" });
 			await waitUntil(async () => await page.getByRole("tab", { name: "todo.md", exact: true }).getAttribute("aria-selected") === "true", `${choice} completes the intended navigation after Escape`);
-			await page.unroute("**/workspace-markdown?**");
-			const expected = choice === "Discard changes" ? NOTES : NOTES + "in flight";
+			const expected = NOTES + "in flight";
+			console.log(`  settled write: puts=${puts}, submittedBytes=${fs.readFileSync(notes, "utf8") === expected}`);
 			await reopenNotes(expected);
 			await page.waitForTimeout(1500);
 			assert(fs.readFileSync(notes, "utf8") === expected, `${choice} keeps intended bytes with PUT held ${afterWrite ? "after" : "before"} the write`);
-			if (choice === "Save and continue") {
-				await raw.fill(NOTES);
-				await waitUntil(async () => (await status.textContent())?.trim() === "Saved" && fs.readFileSync(notes, "utf8") === NOTES, "restore notes after Save and continue");
-			}
+			if (choice === "Discard changes") assert(puts === 1, `Discard sent no compensating PUT: observed ${puts}`);
+			await page.unroute("**/workspace-markdown?**");
+			await raw.fill(NOTES);
+			await waitUntil(async () => (await status.textContent())?.trim() === "Saved" && fs.readFileSync(notes, "utf8") === NOTES, "restore notes after the held write");
 		}
 		console.log("  ok  busy Save and Discard ignore Escape; nonbusy Escape retains the draft and cancels navigation");
 		let releaseConflict!: () => void;
@@ -236,7 +247,7 @@ try {
 		fs.writeFileSync(notes, "# Independent change\n");
 		await page.waitForTimeout(5500);
 		await guard.getByRole("button", { name: "Discard changes" }).click();
-		await page.locator(".markdown-editor-conflict").waitFor();
+		await pane.locator(".markdown-editor-conflict").waitFor();
 		assert(fs.readFileSync(notes, "utf8") === "# Independent change\n", "discard never overwrites an independent revision");
 		await page.unroute("**/workspace-markdown?**");
 		await page.getByRole("button", { name: "Reload" }).click();
@@ -246,14 +257,14 @@ try {
 		await waitUntil(async () => (await status.textContent())?.trim() === "Saved", "demo file is saved");
 		await tree.locator(".workspace-file-browser-file", { hasText: "todo.md" }).click();
 		await page.getByRole("button", { name: "Edit", exact: true }).click();
-		await page.locator('.markdown-editor-tiptap .ProseMirror input[type="checkbox"]').first().click();
+		await pane.locator('.markdown-editor-tiptap .ProseMirror input[type="checkbox"]').first().click();
 		await openNotes();
 		await guard.waitFor();
 		await page.waitForTimeout(1500);
 		await guard.getByRole("button", { name: "Discard changes" }).click();
 		assert(fs.readFileSync(todo, "utf8") === "# Todo\n\n- [ ] first\n- [x] second\n", "checkbox discard preserves original bytes");
 		await tree.locator(".workspace-file-browser-file", { hasText: "todo.md" }).click();
-		assert(!(await page.locator('.markdown-editor-tiptap .ProseMirror input[type="checkbox"]').first().isChecked()), "discarded checkbox remains unchecked on reopen");
+		assert(!(await pane.locator('.markdown-editor-tiptap .ProseMirror input[type="checkbox"]').first().isChecked()), "discarded checkbox remains unchecked on reopen");
 		await reopenNotes(NOTES);
 		console.log("  ok  navigation choices preserve disk bytes across autosave and external conflicts");
 
@@ -262,7 +273,7 @@ try {
 		await raw.waitFor();
 		// The text field fills the pane: a click anywhere in it puts the cursor there.
 		const box = await raw.boundingBox();
-		const body = await page.locator(".markdown-editor-body").boundingBox();
+		const body = await pane.locator(".markdown-editor-body").boundingBox();
 		// Against the window, not just the pane: the pane itself must fill the space below the tabs (viewport is 900 high).
 		assert(box && body && box.height >= 500 && box.height >= body.height - 60, `RAW fills the window height, got ${box?.height} of ${body?.height}`);
 		await page.getByRole("button", { name: "Edit", exact: true }).click();
@@ -291,12 +302,12 @@ try {
 		await page.keyboard.type("\n\n## From RAW\n");
 		await waitUntil(() => fs.readFileSync(notes, "utf8").includes("## From RAW"), "the heading typed in RAW is saved");
 		await page.getByRole("button", { name: "Edit", exact: true }).click();
-		await page.locator(".markdown-editor-tiptap .ProseMirror h2", { hasText: "From RAW" }).waitFor();
+		await pane.locator(".markdown-editor-tiptap .ProseMirror h2", { hasText: "From RAW" }).waitFor();
 		console.log("  ok  Edit shows what RAW typed");
 		await page.getByRole("button", { name: "Preview", exact: true }).click();
-		await page.locator(".markdown-editor-tiptap .ProseMirror h2", { hasText: "From RAW" }).waitFor();
+		await pane.locator(".markdown-editor-tiptap .ProseMirror h2", { hasText: "From RAW" }).waitFor();
 		await page.getByRole("button", { name: "Edit", exact: true }).click();
-		const rich = page.locator(".markdown-editor-tiptap .ProseMirror");
+		const rich = pane.locator(".markdown-editor-tiptap .ProseMirror");
 		await rich.click();
 		await page.keyboard.press("Control+End");
 		await page.keyboard.type(" rich edit");
@@ -316,11 +327,11 @@ try {
 		await raw.click();
 		await raw.evaluate((el) => { const t = el as HTMLTextAreaElement; t.setSelectionRange(t.value.length, t.value.length); });
 		await page.keyboard.type(" unsaved");
-		await page.locator(".markdown-editor-error").waitFor({ state: "visible" });
+		await pane.locator(".markdown-editor-error").waitFor({ state: "visible" });
 		await page.unroute("**/workspace-markdown?**");
 		fs.writeFileSync(notes, "# Changed outside\n");
-		await page.locator(".markdown-editor-save").click();
-		await page.locator(".markdown-editor-conflict").waitFor({ state: "visible" });
+		await pane.locator(".markdown-editor-save").click();
+		await pane.locator(".markdown-editor-conflict").waitFor({ state: "visible" });
 		await page.getByRole("button", { name: "Reload" }).click();
 		await waitUntil(async () => (await raw.inputValue()) === "# Changed outside\n", "Reload replaces the RAW text");
 		await page.waitForTimeout(2500);
@@ -340,12 +351,12 @@ try {
 			else await route.continue();
 		});
 		await raw.fill("# Local draft\n");
-		await page.locator(".markdown-editor-error").waitFor({ state: "visible" });
+		await pane.locator(".markdown-editor-error").waitFor({ state: "visible" });
 		assert((await raw.inputValue()) === "# Local draft\n", "failed save retains the draft");
 		await page.unroute("**/workspace-markdown?**");
 		fs.writeFileSync(notes, "# Outside revision\n");
-		await page.locator(".markdown-editor-save").click();
-		await page.locator(".markdown-editor-conflict").waitFor({ state: "visible" });
+		await pane.locator(".markdown-editor-save").click();
+		await pane.locator(".markdown-editor-conflict").waitFor({ state: "visible" });
 		await page.getByRole("button", { name: "Keep mine" }).click();
 		await waitUntil(() => fs.readFileSync(notes, "utf8") === "# Local draft\n", "Keep mine saves the draft");
 		await page.getByRole("button", { name: "Edit", exact: true }).click();
@@ -399,7 +410,7 @@ try {
 			else await route.continue();
 		});
 		await raw.fill(external + "draft");
-		await page.locator(".markdown-editor-error").waitFor({ state: "visible" });
+		await pane.locator(".markdown-editor-error").waitFor({ state: "visible" });
 		await tree.locator(".workspace-file-browser-file", { hasText: "todo.md" }).click();
 		await page.getByRole("dialog", { name: "Unsaved Markdown changes" }).getByRole("button", { name: "Discard changes" }).click();
 		await page.unroute("**/workspace-markdown?**");
@@ -421,7 +432,7 @@ try {
 		// 6. Task checkmarks. In Edit a rendered checkbox is clickable and saves "[x]".
 		await tree.locator(".workspace-file-browser-file", { hasText: "todo.md" }).click();
 		await page.getByRole("button", { name: "Edit", exact: true }).click();
-		const boxes = page.locator('.markdown-editor-tiptap .ProseMirror input[type="checkbox"]');
+		const boxes = pane.locator('.markdown-editor-tiptap .ProseMirror input[type="checkbox"]');
 		await waitUntil(async () => (await boxes.count()) === 2, "both task items render as checkboxes");
 		const offsets = await boxes.evaluateAll((all) => all.map((box) => {
 			const text = box.closest("li")?.querySelector("p")?.getBoundingClientRect();
@@ -459,7 +470,7 @@ try {
 		const taskLines = () => fs.readFileSync(todo, "utf8").split("\n").filter((line) => line !== "");
 		await waitUntil(() => JSON.stringify(taskLines()) === JSON.stringify(["# Todo", "- [ ] first", "- [x] second", "- [x] plain note"]), `selected lines each take their own step, got ${JSON.stringify(taskLines())}`);
 		// The other toolbar buttons stay visible but are disabled in RAW.
-		const states = await page.locator(".markdown-editor-toolbar .markdown-editor-tool").evaluateAll((all) => all.map((button) => ({ title: button.getAttribute("title") ?? "", disabled: (button as HTMLButtonElement).disabled })));
+		const states = await pane.locator(".markdown-editor-toolbar .markdown-editor-tool").evaluateAll((all) => all.map((button) => ({ title: button.getAttribute("title") ?? "", disabled: (button as HTMLButtonElement).disabled })));
 		assert(states.length >= 15, `the toolbar stays visible in RAW, got ${states.length} buttons`);
 		const enabled = states.filter((state) => !state.disabled).map((state) => state.title);
 		assert(enabled.join() === "Task list", `only the task button is enabled in RAW, got ${JSON.stringify(enabled)}`);
@@ -476,7 +487,7 @@ try {
 		await page.keyboard.type("one");
 		await waitUntil(() => fs.readFileSync(format, "utf8") === FORMAT + "one", `the RAW edit is saved exactly, got ${JSON.stringify(fs.readFileSync(format, "utf8"))}`);
 		await page.getByRole("button", { name: "Edit", exact: true }).click();
-		await page.locator(".markdown-editor-tiptap .ProseMirror").waitFor();
+		await pane.locator(".markdown-editor-tiptap .ProseMirror").waitFor();
 		await page.getByRole("button", { name: "RAW", exact: true }).click();
 		await raw.waitFor();
 		assert((await raw.inputValue()) === FORMAT + "one", `RAW shows the saved text after a round trip, got ${JSON.stringify(await raw.inputValue())}`);

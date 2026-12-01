@@ -130,6 +130,7 @@ interface SurfaceProps {
 	setDirty: (dirty: boolean) => void;
 	onDraftChange: (content: string) => void;
 	onSave: (content: string, revision: string) => Promise<string | null>;
+	verifyAfterSave: () => Promise<boolean>;
 	discardAndApplyExternal: () => void;
 	contentSetterRef: { current: ((content: string) => void) | null };
 }
@@ -150,6 +151,7 @@ function MarkdownEditorSurface({
 	setDirty,
 	onDraftChange,
 	onSave,
+	verifyAfterSave,
 	discardAndApplyExternal,
 	contentSetterRef,
 }: SurfaceProps, ref: Ref<SurfaceHandle>) {
@@ -268,13 +270,9 @@ function MarkdownEditorSurface({
 
 	const discard = useCallback(async (): Promise<boolean> => {
 		const guardBaseline = guardBaselineRef.current;
-		if (saveInFlightRef.current) await saveInFlightRef.current;
-		if (guardBaseline !== null && baselineRef.current !== guardBaseline) {
-			const restored = await onSave(guardBaseline, revisionRef.current);
-			if (!restored) return false;
-			revisionRef.current = restored;
-			baselineRef.current = guardBaseline;
-		}
+		const inFlight = saveInFlightRef.current;
+		if (inFlight && !await inFlight) return false;
+		if ((inFlight || (guardBaseline !== null && baselineRef.current !== guardBaseline)) && !await verifyAfterSave()) return false;
 		if (hasExternalUpdate) {
 			discardAndApplyExternal();
 			return true;
@@ -289,7 +287,7 @@ function MarkdownEditorSurface({
 		userEditedRef.current = false;
 		setDirty(false);
 		return true;
-	}, [discardAndApplyExternal, hasExternalUpdate, onDraftChange, onSave, setDirty]);
+	}, [discardAndApplyExternal, hasExternalUpdate, onDraftChange, setDirty, verifyAfterSave]);
 
 	const markSaved = useCallback((saved: string) => {
 		baselineRef.current = saved;
@@ -536,6 +534,20 @@ export const MarkdownEditorPane = forwardRef(function MarkdownEditorPane({ agent
 		}
 	}, [agentId, canEdit, conversationId, markSaved, path, setLoadedFile]);
 
+	const verifyAfterSave = useCallback(async () => {
+		try {
+			const latest = await getWorkspaceMarkdownFile(agentId, conversationId, path);
+			if (latest.revision === fileRef.current?.revision) return true;
+			setConflictRevision(latest.revision);
+			setPhase("conflict");
+			setError("The file changed outside the editor.");
+			return false;
+		} catch (cause) {
+			setPhase("error");
+			setError(errorMessage(cause));
+			return false;
+		}
+	}, [agentId, conversationId, path]);
 	const handleDraftChange = useCallback((next: string) => {
 		draftRef.current = next;
 		setDraft(next);
@@ -642,7 +654,7 @@ export const MarkdownEditorPane = forwardRef(function MarkdownEditorPane({ agent
 			{error && <p className="markdown-editor-error" role="alert">{error}</p>}
 			<div className={mode === "raw" ? "markdown-editor-body markdown-editor-body-raw" : "markdown-editor-body"}>
 				{phase === "loading" && <p className="markdown-editor-placeholder">Loading file…</p>}
-				{phase !== "loading" && file && <div className={mode === "raw" ? "markdown-editor-surface markdown-editor-surface-raw" : "markdown-editor-surface"}><MarkdownEditorSurfaceWithRef key={`${conversationId}:${path}:${editorKey}`} ref={surfaceRef} resolveImageSrc={resolveImageSrc} content={draft} revision={file.revision} canEdit={canEdit} isDirty={isDirty} hasExternalUpdate={hasExternalUpdate || phase === "conflict"} isSaving={phase === "saving"} guardOpen={guardOpen} saveError={phase === "error"} readOnly={mode === "preview"} raw={mode === "raw" ? { taskActive: rawTaskActive, onTask: toggleRawTask } : undefined} onPreviewLink={handlePreviewLink} setDirty={setDirty} onDraftChange={handleDraftChange} onSave={persist} discardAndApplyExternal={discardAndApplyExternal} contentSetterRef={contentSetterRef} /></div>}
+				{phase !== "loading" && file && <div className={mode === "raw" ? "markdown-editor-surface markdown-editor-surface-raw" : "markdown-editor-surface"}><MarkdownEditorSurfaceWithRef key={`${conversationId}:${path}:${editorKey}`} ref={surfaceRef} resolveImageSrc={resolveImageSrc} content={draft} revision={file.revision} canEdit={canEdit} isDirty={isDirty} hasExternalUpdate={hasExternalUpdate || phase === "conflict"} isSaving={phase === "saving"} guardOpen={guardOpen} saveError={phase === "error"} readOnly={mode === "preview"} raw={mode === "raw" ? { taskActive: rawTaskActive, onTask: toggleRawTask } : undefined} onPreviewLink={handlePreviewLink} setDirty={setDirty} onDraftChange={handleDraftChange} onSave={persist} verifyAfterSave={verifyAfterSave} discardAndApplyExternal={discardAndApplyExternal} contentSetterRef={contentSetterRef} /></div>}
 				{phase !== "loading" && mode === "raw" && <textarea ref={rawAreaRef} className="markdown-editor-raw markdown-editor-raw-input" aria-label="Raw Markdown source" spellCheck={false} readOnly={!canEdit} value={draft} onChange={(event) => { surfaceRef.current?.setRaw(event.target.value); syncRawTaskActive(); }} onSelect={syncRawTaskActive} />}
 			</div>
 			{conflict && <div className="markdown-editor-conflict" role="alert"><strong>This file changed outside the editor.</strong>{conflictRevision ? <span> Reload the latest version or save your draft over it.</span> : <span> Reload the latest version or keep your local draft.</span>}<div className="markdown-editor-conflict-actions"><button type="button" onClick={() => void reloadLatest()}>Reload</button><button type="button" onClick={() => void keepMine()} disabled={!canEdit}>Keep mine</button></div></div>}

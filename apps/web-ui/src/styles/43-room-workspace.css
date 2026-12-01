@@ -226,6 +226,7 @@ html.desktop-app-mac .workspace-tab {
 .workspace-preview-pdf { height: 100%; overflow: auto; padding: 16px; background: var(--exx-surface); }
 .workspace-preview-pdf img { display: block; width: 100%; height: auto; margin: 0 auto 16px; background: white; }
 .workspace-preview-content { flex: 1; min-height: 0; }
+.workspace-preview-content > .markdown-editor-pane { height: 100%; }
 .workspace-preview-image { box-sizing: border-box; }
 .workspace-preview-word { height: 100%; overflow: hidden; display: flex; flex-direction: column; }
 .workspace-preview-word iframe { width: 100%; flex: 1; min-height: 0; border: 0; }
