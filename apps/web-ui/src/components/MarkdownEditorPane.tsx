@@ -178,6 +178,7 @@ function MarkdownEditorSurface({
 	const saveInGuardRef = useRef(false);
 	const headerSaveRef = useRef<(() => Promise<boolean>) | null>(null);
 	const searchStateRef = useRef<SearchDecorationState | null>(null);
+	const surfaceNodeRef = useRef<HTMLDivElement | null>(null);
 	const resolveImageSrcRef = useRef(resolveImageSrc);
 	resolveImageSrcRef.current = resolveImageSrc;
 	const [searchOpen, setSearchOpen] = useState(false);
@@ -354,6 +355,8 @@ function MarkdownEditorSurface({
 
 	useEffect(() => {
 		const handler = (event: KeyboardEvent) => {
+			const pane = surfaceNodeRef.current?.closest(".markdown-editor-pane");
+			if (!pane || pane.closest("[hidden]") || !(event.target instanceof window.Node) || !pane.contains(event.target)) return;
 			if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
 				event.preventDefault();
 				void headerSaveRef.current?.();
@@ -383,7 +386,7 @@ function MarkdownEditorSurface({
 	}, [onPreviewLink, readOnly]);
 
 	return (
-		<div className="markdown-editor-rich-surface">
+		<div ref={surfaceNodeRef} className="markdown-editor-rich-surface">
 			{!readOnly && !raw && <MarkdownSearchBar editor={editor} stateRef={searchStateRef} open={searchOpen} onClose={() => setSearchOpen(false)} />}
 			{!readOnly && <MarkdownEditorToolbar editor={editor} canEdit={canEdit} onSave={() => { void save(); }} isSaving={isSaving} isDirty={isDirty} saveError={saveError} hasExternalUpdate={hasExternalUpdate} onSearch={() => setSearchOpen((open) => !open)} searchOpen={searchOpen} raw={raw} />}
 			{/* A click on a task checkbox is a user edit even when the editor does not hold the focus; otherwise onUpdate takes it for an outside change and never saves it. */}

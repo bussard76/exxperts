@@ -288,6 +288,14 @@ try {
 		await waitUntil(() => fs.readFileSync(notes, "utf8") === pending, "guard Save commits the newer draft");
 		assert(savePuts === 2, `guard Save sends the two snapshots, got ${savePuts} PUTs`);
 		await page.unroute("**/workspace-markdown?**");
+
+		const composer = page.locator(".composer-box textarea").first();
+		await composer.focus();
+		for (const key of ["s", "f"]) {
+			await page.evaluate(`window.__shortcutResult = null; window.__shortcutListener = event => { if (event.ctrlKey && event.key.toLowerCase() === ${JSON.stringify(key)}) { window.__shortcutResult = event.defaultPrevented; event.preventDefault(); window.removeEventListener("keydown", window.__shortcutListener); } }; window.addEventListener("keydown", window.__shortcutListener);`);
+			await page.keyboard.press(`Control+${key}`);
+			assert(await page.evaluate("window.__shortcutResult") === false, `editor must not capture Control+${key} in the composer`);
+		}
 	} finally {
 		await browser.close();
 	}
