@@ -1,0 +1,42 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const home = fs.mkdtempSync(path.join(os.tmpdir(), "markdown-box-write-"));
+process.env.HOME = home;
+process.env.USERPROFILE = home;
+const folder = path.join(home, "workspace");
+fs.mkdirSync(folder);
+const { BoxFiles } = await import("../src/room-box/box-files.js");
+const { createPersistentRoomCapabilityPolicy } = await import("../src/persistent-room-workspace-policy.js");
+const { fencePath, roomFence } = await import("../src/room-files.js");
+const file = path.join(folder, "notes.md");
+fs.writeFileSync(file, "original\n");
+const policy = createPersistentRoomCapabilityPolicy({ agentId: "invented", conversationId: "invented-thread", repoRoot: process.cwd(), root: folder, workspaceAccessMode: "localFiles", source: "manual" });
+const fence = roomFence(policy, () => []);
+let calls = 0;
+const box = {
+	spills: () => [], ownTemp: () => undefined,
+	runFileProgram: async (call: { request: string }) => {
+		calls++;
+		const worker = fileURLToPath(new URL("../src/room-box/file-worker.mjs", import.meta.url));
+		const result = spawnSync(process.execPath, [worker], { input: call.request });
+		assert.equal(result.status, 0, String(result.stderr));
+		return { output: result.stdout, ended: "exit code 0", errorOutput: result.stderr };
+	},
+} as any;
+try {
+	const files = new BoxFiles(box, fence);
+	const target = fencePath(fence, "notes.md", "write");
+	const staleRevision = `sha256:${createHash("sha256").update("older\n").digest("hex")}`;
+	const result = await (files.write as any)(target, "notes.md", "new\n", true, undefined, { revision: staleRevision }).then(() => "success", (error: any) => error.code);
+	assert.equal(result, "revision_conflict");
+	assert.equal(fs.readFileSync(file, "utf8"), "original\n");
+	assert.equal(calls, 1);
+} finally {
+	fs.rmSync(home, { recursive: true, force: true });
+}
