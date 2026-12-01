@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -1799,7 +1799,7 @@ function namedFolders(policy: PersistentRoomCapabilityPolicy, answer: AnswerFold
 export async function readWorkspaceForBrowser<T>(
 	policyNow: () => PersistentRoomCapabilityPolicy, raw: string, limit: number,
 	wait: FolderWait | undefined, binding: () => { box: RoomBox; current: () => boolean } | undefined,
-	signal: AbortSignal | undefined, use: (snapshot: { bytes: Buffer; real: string; recheck: () => Promise<void> }) => Promise<T>, statOnly = false,
+	signal: AbortSignal | undefined, use: (snapshot: { bytes: Buffer; real: string; recheck: () => Promise<void>; write: (content: string, revision: string) => Promise<void> }) => Promise<T>, statOnly = false, noBoxFallback = false,
 ): Promise<T> {
 	const stopped = () => new RoomFilesError("aborted", "Reading stopped.");
 	const identity = (stat: fs.Stats): PreviewIdentity => ({ dev: stat.dev, ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs });
@@ -1816,7 +1816,7 @@ export async function readWorkspaceForBrowser<T>(
 			const selected = binding();
 			const check = () => { if (signal?.aborted) throw stopped(); policyNow(); if (selected && !selected.current()) throw new RoomFilesError("box_failed", FILES_STOPPED_LINE); };
 			check();
-			return inTheBox(selected?.box, async (box) => {
+			const execute = async (box: RoomBox | undefined) => {
 				check();
 				const { fence, files } = callFence(policy, box, undefined, { held });
 				const target = guard(fence, raw, "read", files);
@@ -1868,9 +1868,53 @@ export async function readWorkspaceForBrowser<T>(
 					}
 					check();
 				};
+				const write = async (content: string, revision: string) => {
+					const digest = (data: Buffer) => `sha256:${createHash("sha256").update(data).digest("hex")}`;
+					const conflict = (currentRevision: string) => Object.assign(new RoomFilesError("revision_conflict", "File changed."), { currentRevision });
+					const submitted = Buffer.from(content, "utf8");
+					await withFileMutationQueue(fence.kind === "files" ? target.root.path : target.real, async () => {
+						check();
+						const fresh = callFence(policyNow(), box, undefined, { held });
+						const writable = guard(fresh.fence, raw, "write", filesFor(target, fresh.files));
+						if (writable.real !== target.real || !same(identity(writable.stat), seen)) throw new RoomFilesError("file_changed", "File changed.");
+						if (digest(bytes) !== revision) throw conflict(digest(bytes));
+						if (boxed) {
+							check();
+							try { await boxed.write(writable, raw, content, true, signal, { revision }); }
+							catch (error) {
+								const code = (error as { code?: string }).code;
+								if (error instanceof BoxFault || code === "timeout" || code === "aborted" || code === "not_readable") throw new RoomFilesError("write_outcome_unknown", "Write outcome is unknown.");
+								check();
+								throw error;
+							}
+							try { check(); } catch { throw new RoomFilesError("write_outcome_unknown", "Write outcome is unknown."); }
+							return;
+						}
+						if (fresh.fence.kind === "files") await filesHaveRoom(writable, submitted.length);
+						else if (diskFreeBytes(path.dirname(writable.real)) < submitted.length + SPACE_MARGIN_BYTES) throw new RoomFilesError("no_space", notEnoughSpace(writable.shown));
+						const original = await openedFile(writable, fs.constants.O_RDWR, new RoomFilesError("not_writable", "File is unavailable."));
+						const temporary = path.join(path.dirname(writable.real), `.edit${IN_FLIGHT_TEMPORARY_MARK}${randomBytes(6).toString("hex")}`);
+						try {
+							if (!same(identity(await original.stat()), seen)) throw new RoomFilesError("file_changed", "File changed.");
+							const temp = await fs.promises.open(temporary, "wx", writable.stat.mode & 0o777);
+							try { await temp.chmod(writable.stat.mode & 0o777); await temp.writeFile(submitted); await temp.sync(); } finally { await temp.close(); }
+							check();
+							const finalFence = callFence(policyNow(), box, undefined, { held });
+							const finalTarget = guard(finalFence.fence, raw, "write", filesFor(target, finalFence.files));
+							const finalRoot = finalFence.fence.room ? await fs.promises.lstat(finalFence.fence.room.path) : null;
+							if (!finalRoot || finalRoot.dev !== rootSeen.dev || finalRoot.ino !== rootSeen.ino || finalTarget.real !== writable.real || !same(identity(finalTarget.stat), seen)) throw new RoomFilesError("file_changed", "File changed.");
+							const current = await openNoFollow(writable, { limit, signal });
+							if (digest(current.bytes) !== revision) throw conflict(digest(current.bytes));
+							check();
+							fs.renameSync(temporary, writable.real);
+							try { check(); } catch { throw new RoomFilesError("write_outcome_unknown", "Write outcome is unknown."); }
+						} finally { await original.close(); await fs.promises.rm(temporary, { force: true }); }
+					});
+				};
 				await recheck();
-				return { value: await use({ bytes, real: target.real, recheck }) };
-			});
+				return { value: await use({ bytes, real: target.real, recheck, write }) };
+			};
+			return noBoxFallback ? execute(selected?.box) : inTheBox(selected?.box, execute);
 		};
 		const result = wait ? await wait.hold("file", holding, signal, run, stopped) : await run();
 		if ("value" in result) return result.value;

@@ -40,6 +40,14 @@ try {
 	assert.equal(stale.json().code, "revision_conflict");
 	assert.equal(stale.json().currentRevision, save.json().revision);
 	assert.equal(fs.readFileSync(file, "utf8"), "# Saved\n");
+	const malformed = Buffer.concat([Buffer.from('{"content":"'), Buffer.from([0xff]), Buffer.from(`","revision":"${save.json().revision}"}`)]);
+	const invalid = await app.inject({ method: "PUT", url, headers: { ...SMOKE_AUTH_HEADERS, "content-type": "application/json" }, payload: malformed });
+	assert.equal(invalid.statusCode, 415, invalid.body);
+	assert.equal(fs.readFileSync(file, "utf8"), "# Saved\n");
+	const max = "\u0001".repeat(131072);
+	const maxWrite = await app.inject({ method: "PUT", url, headers: SMOKE_AUTH_HEADERS, payload: { content: max, revision: save.json().revision } });
+	assert.equal(maxWrite.statusCode, 200, maxWrite.body);
+	assert.equal(fs.readFileSync(file, "utf8"), max);
 } finally {
 	await app.close();
 	fs.rmSync(home, { recursive: true, force: true });

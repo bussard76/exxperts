@@ -1,4 +1,5 @@
 import type { FastifyRequest } from "fastify";
+import { createHash } from "node:crypto";
 import { listWorkspaceForBrowser, readWorkspaceForBrowser, validWorkspaceBrowserPath } from "./persistent-room-workspace-tools.js";
 import { runWorkspacePdfSnapshot, runWorkspaceSpreadsheetSnapshot, runWorkspaceWordSnapshot } from "./persistent-room-shelf-reading.js";
 import { workspaceBoxFor } from "./room-live-sessions.js";
@@ -934,6 +935,92 @@ function browserWorkspaceAccess(id: string, conversationId: string, initial: Ret
 		},
 	};
 }
+
+app.register(async (scope) => {
+	scope.removeContentTypeParser("application/json");
+	scope.addContentTypeParser("application/json", { parseAs: "buffer", bodyLimit: 819200 }, (_request, body, done) => {
+		try {
+			const text = new TextDecoder("utf-8", { fatal: true }).decode(body as Buffer);
+			done(null, JSON.parse(text));
+		} catch (error) {
+			const encoding = error instanceof TypeError;
+			done(Object.assign(new Error("Invalid Markdown request."), { statusCode: encoding ? 415 : 400, code: encoding ? "invalid_encoding" : "invalid_body" }), undefined);
+		}
+	});
+	scope.setErrorHandler((error, _request, reply) => {
+		const errorStatus = (error as { statusCode?: number }).statusCode;
+		const status = errorStatus === 413 ? 413 : errorStatus === 415 ? 415 : 400;
+		const code = status === 413 ? "file_too_large" : status === 415 ? "invalid_encoding" : "invalid_body";
+		return reply.code(status).send({ code, error: "Invalid Markdown request." });
+	});
+	scope.route({
+	method: ["GET", "PUT"],
+	url: "/api/persistent-agents/:id/workspace-markdown",
+	bodyLimit: 819200,
+	handler: async (req, reply) => {
+		reply.headers({ "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+		const fail = (status: number, code: string) => reply.code(status).send({ code, error: "Markdown file is unavailable." });
+		const query = (req.query ?? {}) as Record<string, unknown>;
+		if (typeof query.conversationId !== "string" || !query.conversationId.trim() || typeof query.path !== "string" || !query.path) return fail(400, "invalid_request");
+		const requestedPath = query.path.replace(/\\/g, "/");
+		if (!validWorkspaceBrowserPath(requestedPath)) return fail(400, "invalid_path");
+		if (!/\.md$/i.test(requestedPath)) return fail(400, "unsupported_file_type");
+		let id: string;
+		try { id = getUsablePersistentAgentStatusForNormalUse(String((req.params as any).id ?? "").trim()).id; }
+		catch { return fail(404, "room_not_found"); }
+		const conversationId = query.conversationId.trim();
+		try { if (!getPersistentAgentThread(id, conversationId)) return fail(404, "conversation_not_found"); }
+		catch { return fail(404, "conversation_not_found"); }
+		const body = req.body as { content?: unknown; revision?: unknown } | undefined;
+		const writing = req.method === "PUT";
+		if (writing && (!body || typeof body.content !== "string" || typeof body.revision !== "string" || !/^sha256:[0-9a-f]{64}$/.test(body.revision))) return fail(400, "invalid_body");
+		if (writing && typeof body!.content === "string") {
+			if (body!.content.includes("\0")) return fail(415, "binary_content");
+			if (Buffer.from(body!.content).toString("utf8") !== body!.content) return fail(415, "invalid_encoding");
+			if (Buffer.byteLength(body!.content) > 131072) return fail(413, "file_too_large");
+		}
+		let access: ReturnType<typeof browserWorkspaceAccess> | undefined;
+		try {
+			const initial = resolvePersistentRoomEffectiveWorkspacePolicy(id, conversationId);
+			if (!initial.policy) return fail(404, "workspace_not_found");
+			if (!initial.workspaceToolsEnabled || !initial.policy.modes.read || !initial.allowedToolNames.includes("read")) return fail(403, "workspace_read_forbidden");
+			if (roomBoxComputer() === "unknown") return fail(503, "workspace_unavailable");
+			access = browserWorkspaceAccess(id, conversationId, initial);
+			const writable = () => { const current = resolvePersistentRoomEffectiveWorkspacePolicy(id, conversationId); return !!current.policy?.modes.write && (current.allowedToolNames.includes("write") || current.allowedToolNames.includes("edit")); };
+			const policyNow = () => { const policy = access!.current(); if (writing && !writable()) throw Object.assign(new Error("Access changed."), { code: "grant_changed" }); return policy; };
+			if (writing && !writable()) return fail(403, "markdown_write_forbidden");
+			return await readWorkspaceForBrowser(policyNow, requestedPath, 131072, workspaceFolderWait(), access.binding, undefined, async (snapshot) => {
+				let text: string;
+				try { text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(snapshot.bytes); }
+				catch { return fail(415, "invalid_encoding"); }
+				if (text.includes("\0")) return fail(415, "binary_content");
+				const revision = `sha256:${createHash("sha256").update(snapshot.bytes).digest("hex")}`;
+				if (writing) {
+					await snapshot.write(body!.content as string, body!.revision as string);
+					text = body!.content as string;
+				}
+				try { policyNow(); } catch (error) { if (writing) throw Object.assign(new Error("Write outcome is unknown."), { code: "write_outcome_unknown" }); throw error; }
+				if (!writing) await snapshot.recheck();
+				const result = Buffer.from(text, "utf8");
+				return { agentId: id, conversationId, path: requestedPath, content: text, encoding: "utf-8", bytes: result.length, revision: writing ? `sha256:${createHash("sha256").update(result).digest("hex")}` : revision, readOnly: !writable() };
+			}, false, true);
+		} catch (error) {
+			const code = (error as { code?: string }).code;
+			if (code === "revision_conflict") {
+				try { access?.current(); access?.binding(); } catch { return fail(403, "grant_changed"); }
+				return reply.code(409).send({ code, error: "Markdown file changed.", currentRevision: (error as { currentRevision?: string }).currentRevision });
+			}
+			if (code === "grant_changed") return fail(403, code);
+			if (code === "write_outcome_unknown") return fail(503, code);
+			if (code === "file_too_large") return fail(413, code);
+			if (code === "file_not_found" || code === "path_not_found") return fail(404, "file_not_found");
+			if (code === "file_changed") return fail(409, code);
+			if (code === "link" || code === "outside_workspace" || code === "blocked_by_policy") return fail(403, "blocked_by_policy");
+			return fail(503, "workspace_unavailable");
+		}
+	},
+	});
+});
 
 app.get("/api/persistent-agents/:id/workspace-image", async (req, reply) => {
 	reply.headers({ ...ARTIFACT_SECURITY_HEADERS, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });

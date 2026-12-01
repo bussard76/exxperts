@@ -54,6 +54,22 @@ try {
 	const changed = await (files.write as any)(captured, "notes.md", "wrong\n", true, undefined, { revision: saved.revision }).then(() => "success", (error: any) => error.code);
 	assert.notEqual(changed, "success", "replacement since fencing must not be modified");
 	assert.equal(fs.readFileSync(file, "utf8"), "saved\n");
+	const fresh = { ...fencePath(fence, "notes.md", "write"), stat: fs.statSync(file) };
+	fs.chmodSync(file, 0o444);
+	const denied = await (files.write as any)(fresh, "notes.md", "denied\n", true, undefined, { revision: saved.revision }).then(() => "success", (error: any) => error.code);
+	assert.notEqual(denied, "success", "original must be opened for writing before truncation");
+	assert.equal(fs.readFileSync(file, "utf8"), "saved\n");
+	fs.chmodSync(file, 0o644);
+	fs.unlinkSync(file);
+	const missing = await (files.write as any)(fresh, "notes.md", "created\n", true, undefined, { revision: saved.revision }).then(() => "success", (error: any) => error.code);
+	assert.notEqual(missing, "success");
+	assert.equal(fs.existsSync(file), false);
+	fs.symlinkSync(replacement, file);
+	const linked = await (files.write as any)(fresh, "notes.md", "linked\n", true, undefined, { revision: saved.revision }).then(() => "success", (error: any) => error.code);
+	assert.notEqual(linked, "success");
+	fs.unlinkSync(file);
+	await files.write(fencePath(fence, "notes.md", "write"), "notes.md", "legacy\n", true);
+	assert.equal(fs.readFileSync(file, "utf8"), "legacy\n");
 } finally {
 	fs.rmSync(home, { recursive: true, force: true });
 }
