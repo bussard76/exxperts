@@ -48,6 +48,36 @@ try {
 	const maxWrite = await app.inject({ method: "PUT", url, headers: SMOKE_AUTH_HEADERS, payload: { content: max, revision: save.json().revision } });
 	assert.equal(maxWrite.statusCode, 200, maxWrite.body);
 	assert.equal(fs.readFileSync(file, "utf8"), max);
+	const beforeRace = fs.statSync(file);
+	const originalOpenForRace = fs.promises.open;
+	let raced = false;
+	(fs.promises as any).open = async (...args: Parameters<typeof fs.promises.open>) => {
+		const handle = await originalOpenForRace(...args);
+		if (String(args[0]).includes("/.edit") && args[1] === "wx") {
+			const sync = handle.sync.bind(handle);
+			handle.sync = async () => {
+				await sync();
+				fs.writeFileSync(file, "outside edit\n");
+				raced = true;
+			};
+		}
+		return handle;
+	};
+	let race: Awaited<ReturnType<typeof app.inject>>;
+	try {
+		race = await app.inject({ method: "PUT", url, headers: SMOKE_AUTH_HEADERS, payload: { content: "must not overwrite", revision: maxWrite.json().revision } });
+	} finally { (fs.promises as any).open = originalOpenForRace; }
+	assert.ok(raced, "an outside edit occurs after the temporary file is ready");
+	assert.equal(race.statusCode, 409, race.body);
+	assert.equal(race.json().code, "revision_conflict");
+	const afterRace = await app.inject({ method: "GET", url, headers: SMOKE_AUTH_HEADERS });
+	assert.equal(race.json().currentRevision, afterRace.json().revision);
+	assert.equal(fs.readFileSync(file, "utf8"), "outside edit\n");
+	assert.equal(fs.statSync(file).ino, beforeRace.ino);
+	const restored = await app.inject({ method: "PUT", url, headers: SMOKE_AUTH_HEADERS, payload: { content: max, revision: afterRace.json().revision } });
+	assert.equal(restored.statusCode, 200, restored.body);
+	assert.notEqual(fs.statSync(file).ino, beforeRace.ino, "a successful shelf save atomically replaces the inode");
+	assert.equal(fs.statSync(file).mode & 0o777, beforeRace.mode & 0o777);
 	const originalOpen = fs.promises.open;
 	let collision = "";
 	(fs.promises as any).open = async (...args: Parameters<typeof fs.promises.open>) => {
@@ -59,7 +89,7 @@ try {
 		return originalOpen(...args);
 	};
 	try {
-		const blocked = await app.inject({ method: "PUT", url, headers: SMOKE_AUTH_HEADERS, payload: { content: "must not save", revision: maxWrite.json().revision } });
+		const blocked = await app.inject({ method: "PUT", url, headers: SMOKE_AUTH_HEADERS, payload: { content: "must not save", revision: restored.json().revision } });
 		assert.ok(blocked.statusCode >= 400, blocked.body);
 	} finally { (fs.promises as any).open = originalOpen; }
 	assert.ok(collision, "the temporary-name collision was exercised");

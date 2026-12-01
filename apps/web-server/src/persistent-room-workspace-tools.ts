@@ -1907,9 +1907,11 @@ export async function readWorkspaceForBrowser<T>(
 							const finalFence = callFence(policyNow(), box, undefined, { held });
 							const finalTarget = guard(finalFence.fence, raw, "write", filesFor(target, finalFence.files));
 							const finalRoot = finalFence.fence.room ? await fs.promises.lstat(finalFence.fence.room.path) : null;
-							if (!finalRoot || finalRoot.dev !== rootSeen.dev || finalRoot.ino !== rootSeen.ino || finalTarget.real !== writable.real || !same(identity(finalTarget.stat), seen)) throw new RoomFilesError("file_changed", "File changed.");
-							const current = await openNoFollow(writable, { limit, signal });
+							if (!finalRoot || finalRoot.dev !== rootSeen.dev || finalRoot.ino !== rootSeen.ino || finalTarget.real !== writable.real || finalTarget.stat.dev !== seen.dev || finalTarget.stat.ino !== seen.ino) throw new RoomFilesError("file_changed", "File changed.");
+							const current = await openNoFollow(finalTarget, { limit, signal });
+							if (!same(identity(current.seen), identity(finalTarget.stat))) throw new RoomFilesError("file_changed", "File changed.");
 							if (digest(current.bytes) !== revision) throw conflict(digest(current.bytes));
+							if (!same(identity(current.seen), seen)) throw new RoomFilesError("file_changed", "File changed.");
 							check();
 							fs.renameSync(temporary, writable.real);
 							owned = null;
