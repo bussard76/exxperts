@@ -95,6 +95,7 @@ export const RESTART_HOLDERS: RestartHolder[] = [
 	{ holder: "room-settings-routes.ts:workspaceFolderWaitFactory", fate: "rebuilt at start", why: "The socket module installs the factory once as the server loads, before accepting requests." },
 	{ holder: "room-session-end.ts:endsUnderWay", fate: "ends by design", told: "Nothing to tell: it names the ends of sessions in this process, which a restart ends with everything they held, the provider's connection included." },
 	{ holder: "room-socket.ts:constitutionUpgradeOnOpenSaidFor", fate: "rebuilt at start", why: "A once-per-process log line, said again once." },
+	{ holder: "room-socket.ts:suggestionPhaseSequence", fate: "rebuilt at start", why: "The process-local diagnostic counter starts at zero; it holds no application state or identity." },
 	{ holder: "room-socket.ts:suggestionRuns", fate: "ends by design", told: "An in-flight suggestion request ends with the process; suggestions are not persisted or replayed when the page reconnects." },
 	{ holder: "room-socket.ts:suggestionVersions", fate: "ends by design", told: "The current answer’s suggestion identity ends with the live connection and process; a later answer creates a new identity." },
 	{ holder: "searxng-setup.ts:current", fate: "ends by design", told: "A web search setup in flight stops; its status reads idle, and the person starts it again." },
