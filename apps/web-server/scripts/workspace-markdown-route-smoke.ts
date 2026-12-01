@@ -48,6 +48,23 @@ try {
 	const maxWrite = await app.inject({ method: "PUT", url, headers: SMOKE_AUTH_HEADERS, payload: { content: max, revision: save.json().revision } });
 	assert.equal(maxWrite.statusCode, 200, maxWrite.body);
 	assert.equal(fs.readFileSync(file, "utf8"), max);
+	const originalOpen = fs.promises.open;
+	let collision = "";
+	(fs.promises as any).open = async (...args: Parameters<typeof fs.promises.open>) => {
+		if (String(args[0]).includes("/.edit") && args[1] === "wx") {
+			collision = String(args[0]);
+			fs.writeFileSync(collision, "invented pre-existing file", { flag: "wx" });
+			throw Object.assign(new Error("collision"), { code: "EEXIST" });
+		}
+		return originalOpen(...args);
+	};
+	try {
+		const blocked = await app.inject({ method: "PUT", url, headers: SMOKE_AUTH_HEADERS, payload: { content: "must not save", revision: maxWrite.json().revision } });
+		assert.ok(blocked.statusCode >= 400, blocked.body);
+	} finally { (fs.promises as any).open = originalOpen; }
+	assert.ok(collision, "the temporary-name collision was exercised");
+	assert.equal(fs.readFileSync(collision, "utf8"), "invented pre-existing file", "cleanup must not delete another attempt's file");
+	assert.equal(fs.readFileSync(file, "utf8"), max);
 } finally {
 	await app.close();
 	fs.rmSync(home, { recursive: true, force: true });

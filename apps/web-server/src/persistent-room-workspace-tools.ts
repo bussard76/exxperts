@@ -1894,10 +1894,15 @@ export async function readWorkspaceForBrowser<T>(
 						else if (diskFreeBytes(path.dirname(writable.real)) < submitted.length + SPACE_MARGIN_BYTES) throw new RoomFilesError("no_space", notEnoughSpace(writable.shown));
 						const original = await openedFile(writable, fs.constants.O_RDWR, new RoomFilesError("not_writable", "File is unavailable."));
 						const temporary = path.join(path.dirname(writable.real), `.edit${IN_FLIGHT_TEMPORARY_MARK}${randomBytes(6).toString("hex")}`);
+						let owned: { dev: number; ino: number } | null = null;
 						try {
 							if (!same(identity(await original.stat()), seen)) throw new RoomFilesError("file_changed", "File changed.");
 							const temp = await fs.promises.open(temporary, "wx", writable.stat.mode & 0o777);
-							try { await temp.chmod(writable.stat.mode & 0o777); await temp.writeFile(submitted); await temp.sync(); } finally { await temp.close(); }
+							try {
+								const stat = await temp.stat();
+								owned = { dev: stat.dev, ino: stat.ino };
+								await temp.chmod(writable.stat.mode & 0o777); await temp.writeFile(submitted); await temp.sync();
+							} finally { await temp.close(); }
 							check();
 							const finalFence = callFence(policyNow(), box, undefined, { held });
 							const finalTarget = guard(finalFence.fence, raw, "write", filesFor(target, finalFence.files));
@@ -1907,8 +1912,14 @@ export async function readWorkspaceForBrowser<T>(
 							if (digest(current.bytes) !== revision) throw conflict(digest(current.bytes));
 							check();
 							fs.renameSync(temporary, writable.real);
+							owned = null;
 							try { check(); } catch { throw new RoomFilesError("write_outcome_unknown", "Write outcome is unknown."); }
-						} finally { await original.close(); await fs.promises.rm(temporary, { force: true }); }
+						} finally {
+							await original.close();
+							if (owned) {
+								try { const stat = fs.lstatSync(temporary); if (stat.dev === owned.dev && stat.ino === owned.ino) fs.unlinkSync(temporary); } catch { /* Leave a file that cannot be identified safely. */ }
+							}
+						}
 					});
 				};
 				await recheck();
