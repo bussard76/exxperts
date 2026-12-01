@@ -17,6 +17,7 @@ try {
 	assert(socket.frames[complete].roomId === room && socket.frames[complete].threadId === thread && typeof socket.frames[complete].answerId === "string", "completion carries its room, thread and answer identity");
 	const result = await socket.waitFor((frame) => frame.type === "suggestions", "suggestions", complete, 5000);
 	assert(JSON.stringify(socket.frames[result]) === JSON.stringify({ type: "suggestions", roomId: room, threadId: thread, answerId: socket.frames[complete].answerId, items: ["Next question?", "Another question"] }), "suggestions carry the matching identity and normalized items");
+	assert(!serverOutput.join("").includes('{"event":"suggestion_phase",'), "phase diagnostics are off by default");
 	const tracePath = path.join(productAppRoot, "stream-traces", room, `${thread}.jsonl`);
 	await waitUntil(() => fs.existsSync(tracePath) && fs.readFileSync(tracePath, "utf8").includes('"frame":"suggestions"'), "suggestion trace recorded", 10000);
 	assert(!fs.readFileSync(tracePath, "utf8").includes("Next question?") && !serverOutput.join("").includes("Next question?"), "suggestion content is absent from traces and server logs");

@@ -31,8 +31,8 @@ function instrument(source: string): string {
  const lifecycleStart = unique('const sendAnswerLifecycle=__name((phase,answerId)=>{');
  const lifecycleEnd = unique('},"sendAnswerLifecycle");const cancelSuggestions=');
  const suggestionStart = unique('const generateSuggestions=__name((answerId,provider,prompt,answer)=>{');
- const suggestionGuard = unique('if(controller.signal.aborted||suggestionRuns.get(key)?.answerId!==answerId||persistentRoomLiveSessions.get(persistentAgentIdForSession)?.connectionId!==leader||!sink)return;');
- const suggestionEnd = unique('}).catch(error=>{const usage=error?.usage;');
+ const suggestionGuard = unique('if(controller.signal.aborted||suggestionRuns.get(key)?.answerId!==answerId||persistentRoomLiveSessions.get(persistentAgentIdForSession)?.connectionId!==leader||!sink){outcome=controller.signal.aborted?"cancelled":"stale";return}');
+ const suggestionEnd = unique('}).catch(error=>{callMs=duration(performance.now()-callStarted);');
  assert.ok(lifecycleStart < insertions[0]!.at && insertions[0]!.at < lifecycleEnd, "lifecycle anchor is inside its guarded function");
  assert.ok(suggestionStart < suggestionGuard && suggestionGuard < insertions[1]!.at && insertions[1]!.at < suggestionEnd, "suggestion anchor follows the delivery guard");
  const header = `import {record as __t24record} from ${JSON.stringify(recorder)};`;
@@ -48,7 +48,7 @@ function instrument(source: string): string {
  return modified;
 }
 export function installObservationLoader() {
- assert.equal(digest(readFileSync(fileURLToPath(target))), "8b89e08b491d14c346cce74aded3e6826234146d300dd11f15360058933e54dd");
+ assert.equal(digest(readFileSync(fileURLToPath(target))), "356be6cb01d1c9270e4f41fd223134776093b4a7fefefb4aad9ea6a2e45041b5");
  let count = 0;
  let allLoads = 0;
  let targetResolutions = 0;
@@ -77,8 +77,8 @@ export function installObservationLoader() {
   const map = JSON.parse(Buffer.from(pieces[1]!.trim(), "base64").toString());
   assert.deepEqual(map.sources, [fileURLToPath(target)]);
   map.sources = ["<room-socket.ts>"];
-  assert.equal(digest(JSON.stringify(map)), "0693eb1370cbf964de286a3c37c650d852cc7211f9f232755005252f95165829", "tsx source map changed");
-  assert.equal(digest(pieces[0]! + JSON.stringify(map)), "18d50309bec7c1e80088454d4d9b4f39df37eb266cdff5fa62e5ca1ccea3b511", "tsx baseline changed");
+  assert.equal(digest(JSON.stringify(map)), "8a72c7d2dd53f626ceb52bc4467f87d69b0740033825357a9a4dbe43fa5de5e5", "tsx source map changed");
+  assert.equal(digest(pieces[0]! + JSON.stringify(map)), "6618f8426301ee0fd4449a6fd7a43e5a1228b54549413b739e82850442d43227", "tsx baseline changed");
   assert.throws(() => instrument(source.replace(anchors[0][0], "")));
   assert.throws(() => instrument(source + anchors[0][0]));
   assert.throws(() => instrument(source.replace('const generateSuggestions=__name((answerId,provider,prompt,answer)=>{', '')));

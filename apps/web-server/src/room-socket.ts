@@ -272,6 +272,7 @@ installWorkspaceFolderWait(fileToolsWait);
 // unreadable is opened exactly as it is and catches up at a later open, and the
 // reason is said once per room per process rather than on every connect.
 const constitutionUpgradeOnOpenSaidFor = new Set<string>();
+let suggestionPhaseSequence = 0;
 const suggestionRuns = new Map<string, { answerId: string; leader: string; controller: AbortController }>();
 const suggestionVersions = new Map<string, object>();
 
@@ -789,6 +790,7 @@ app.get("/ws", { websocket: true, exposeHeadRoute: false }, async (socket, req) 
 		answerCompleted?: boolean;
 		suggestionPrompt: string;
 		suggestionAnswer: string;
+		suggestionLastTextAt?: number;
 		/** When the turn began (epoch ms), from the active-turn record. */
 		startedAt?: number;
 		terminalReason?: PersistentWebTurnTerminalReason;
@@ -2036,17 +2038,27 @@ app.get("/ws", { websocket: true, exposeHeadRoute: false }, async (socket, req) 
 		suggestionRuns.delete(key);
 	};
 	const generateSuggestions = (answerId: string, provider: string, prompt: string, answer: string) => {
+		const enabled = process.env.EXXETA_SUGGESTION_PHASES === "1";
+		const started = performance.now();
+		const sequence = enabled ? (suggestionPhaseSequence = suggestionPhaseSequence % 1_000_000 + 1) : 0;
+		const lastText = activePersistentWebTurn?.suggestionLastTextAt;
+		let preflightMs = 0, callMs = 0, deliveryMs = 0, contextLength = 0, itemCount = 0;
+		let outcome = "preflight_error";
+		const duration = (value: number) => Math.min(86_400_000, Math.max(0, Math.round(value)));
+		const report = () => {
+			if (enabled) console.log(JSON.stringify({ event: "suggestion_phase", sequence, outcome, lastTextToCompleteMs: lastText === undefined ? null : duration(started - lastText), preflightMs, callMs, deliveryMs, answerLength: Math.min(answer.length, 1_000_000), contextLength, items: itemCount }));
+		};
 		try {
 			const leader = detachedFromClient ? detachedCookingHandle?.adopterConnectionId : connectionId;
-			if (!leader || (detachedFromClient ? !cookingTurnSink : socket.readyState !== socket.OPEN) || persistentRoomLiveSessions.get(persistentAgentIdForSession)?.connectionId !== leader) return;
+			if (!leader || (detachedFromClient ? !cookingTurnSink : socket.readyState !== socket.OPEN) || persistentRoomLiveSessions.get(persistentAgentIdForSession)?.connectionId !== leader) { outcome = "preflight_leader"; preflightMs = duration(performance.now() - started); report(); return; }
 			const profile = getAvailablePersistentAgentAiProfiles().find((entry) => entry.providerId === provider);
 			const modelLock = provider === "openai-codex" ? { provider, model: "gpt-6-luna" }
 				: provider === "anthropic" || provider === "anthropic-api-key" ? { provider, model: "claude-haiku-5-5" }
 				: profile?.processes.absorb;
-			if (!modelLock || modelLock.provider !== provider) return;
+			if (!modelLock || modelLock.provider !== provider) { outcome = "preflight_model"; preflightMs = duration(performance.now() - started); report(); return; }
 			const registry = getWebChatModelRegistry();
 			const model = registry.find(modelLock.provider, modelLock.model);
-			if (!model || !registry.hasConfiguredAuth(model)) return;
+			if (!model || !registry.hasConfiguredAuth(model)) { outcome = model ? "preflight_auth" : "preflight_model"; preflightMs = duration(performance.now() - started); report(); return; }
 			cancelSuggestions();
 			const controller = new AbortController();
 			const key = answerNoteKey();
@@ -2082,7 +2094,10 @@ app.get("/ws", { websocket: true, exposeHeadRoute: false }, async (socket, req) 
 				const prefix = `${question}\nAssistant: `;
 				context = prefix.length > 4000 ? question : prefix + latest.answer.slice(Math.max(0, latest.answer.length - (4000 - prefix.length)));
 			}
+			contextLength = Math.min(context.length, 1_000_000);
+			preflightMs = duration(performance.now() - started);
 			suggestionRuns.set(key, { answerId, leader, controller });
+			const callStarted = performance.now();
 			const startedAt = Date.now();
 			let resultCode = "error";
 			let tokens: { input?: number; output?: number } | undefined;
@@ -2100,11 +2115,14 @@ app.get("/ws", { websocket: true, exposeHeadRoute: false }, async (socket, req) 
 				maxTokens: 200,
 				thinkingLevel: "off",
 			}).then((result) => {
+				callMs = duration(performance.now() - callStarted);
+				const deliveryStarted = performance.now();
 				resultCode = "completed";
 				tokens = result.usage;
 				recordWorkerUsage(persistentAgentIdForSession, "suggestions", modelLock, result.usage);
-				if (controller.signal.aborted || suggestionRuns.get(key)?.answerId !== answerId || persistentRoomLiveSessions.get(persistentAgentIdForSession)?.connectionId !== leader || !sink) return;
+				if (controller.signal.aborted || suggestionRuns.get(key)?.answerId !== answerId || persistentRoomLiveSessions.get(persistentAgentIdForSession)?.connectionId !== leader || !sink) { outcome = controller.signal.aborted ? "cancelled" : "stale"; return; }
 				let items: string[] = [];
+				outcome = result.truncated ? "truncated" : "invalid";
 				try {
 					const text = result.text;
 					const start = text.indexOf("[");
@@ -2121,15 +2139,23 @@ app.get("/ws", { websocket: true, exposeHeadRoute: false }, async (socket, req) 
 					}
 					if (start < 0 || end < 0 || /[\[\]]/.test(text.slice(0, start) + text.slice(end + 1))) throw new Error("invalid suggestions");
 					const parsed: unknown = JSON.parse(text.slice(start, end + 1));
-					if (!result.truncated && Array.isArray(parsed) && parsed.every((item) => typeof item === "string")) items = [...new Set(parsed.map((item: string) => item.trim().replace(/[\r\n]+/g, " ").slice(0, 200)).filter(Boolean))].slice(0, 3);
+					if (!result.truncated && Array.isArray(parsed) && parsed.every((item) => typeof item === "string")) {
+						items = [...new Set(parsed.map((item: string) => item.trim().replace(/[\r\n]+/g, " ").slice(0, 200)).filter(Boolean))].slice(0, 3);
+						outcome = items.length ? "success" : "empty";
+					}
 				} catch {}
 				sink(JSON.stringify({ type: "suggestions", roomId: persistentAgentIdForSession, threadId: persistentConversationId, answerId, items }));
+				itemCount = items.length;
+				deliveryMs = duration(performance.now() - deliveryStarted);
 			}).catch((error) => {
+				callMs = duration(performance.now() - callStarted);
+				outcome = controller.signal.aborted ? "cancelled" : error?.reason === "timed-out" ? "timeout" : error?.message === "empty suggestions" ? "empty" : "error";
 				const usage = (error as { usage?: Parameters<typeof recordWorkerUsage>[3] })?.usage;
 				tokens = usage;
 				if (controller.signal.aborted) resultCode = "cancelled";
 				if (usage) recordWorkerUsage(persistentAgentIdForSession, "suggestions", modelLock, usage);
 			}).finally(() => {
+				report();
 				const metadata = { roomId: persistentAgentIdForSession, durationMs: Date.now() - startedAt, resultCode, inputTokens: tokens?.input, outputTokens: tokens?.output };
 				app.log.info(metadata, "suggestion generation finished");
 				streamTrace.note("suggestion_generation", metadata);
@@ -2138,7 +2164,7 @@ app.get("/ws", { websocket: true, exposeHeadRoute: false }, async (socket, req) 
 					if (suggestionVersions.get(key) === version) suggestionVersions.delete(key);
 				}
 			});
-		} catch {}
+		} catch { preflightMs = duration(performance.now() - started); report(); }
 	};
 	// Turn-scoped frames (the event family, usage, the turn's error
 	// frame) go through sendTurnFrame, which merges small ones, and then here
@@ -2880,6 +2906,7 @@ ${lines.join("\n")}`;
 		}
 		const projectAgentEventForWebClient = createWebClientEventProjector();
 		session.subscribe((event) => {
+			if (process.env.EXXETA_SUGGESTION_PHASES === "1" && activePersistentWebTurn && event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") activePersistentWebTurn.suggestionLastTextAt = performance.now();
 			if (activePersistentWebTurn && !activePersistentWebTurn.promptSettled) noteTurnProgress(event as { type?: string; toolCallId?: string });
 			// A keyed turn's frames name the item each opens, and its step log keeps the answer by stretch.
 			const keyedSteps = keyedTurn && activePersistentWebTurn && keyedTurn.steps === turnSteps ? turnSteps : null;

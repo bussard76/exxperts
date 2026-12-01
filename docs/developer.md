@@ -150,3 +150,15 @@ See [`packaging-local.md`](packaging-local.md) for packaging validation commands
 - [`provider-setup.md`](provider-setup.md): provider setup, and which model a room uses.
 - [`mcp.md`](mcp.md)
 - Historical extension and collaboration notes live in the development repository's archive and are not part of public releases.
+
+## Suggestion phase diagnostics
+
+For a synthetic or explicitly approved diagnostic run, set `EXXETA_SUGGESTION_PHASES=1` before starting the app. Each eligible suggestion attempt writes one `suggestion_phase` JSON line to stdout with a session-local sequence, bounded timing and count fields, and a fixed outcome. It contains no prompt or response text. `lastTextToCompleteMs` starts at the last server text delta, not the browser paint; `preflightMs` includes context preparation, `callMs` includes isolated setup and shutdown as well as the model call, and `deliveryMs` ends at server delivery. The worker's timeout starts after isolated setup. A browser can independently time the visible hint from its own last painted answer to the composer placeholder; server delivery does not prove display.
+
+On a Mac diagnostic build, launch the bundled executable from a terminal and capture only these lines, for example:
+
+```sh
+EXXETA_SUGGESTION_PHASES=1 /Applications/exxperts.app/Contents/MacOS/exxperts 2>/dev/null | grep '^{"event":"suggestion_phase",' > suggestion-phases.jsonl
+```
+
+The capture is written in the terminal's current directory.

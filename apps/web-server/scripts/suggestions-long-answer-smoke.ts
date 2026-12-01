@@ -2,12 +2,12 @@ import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createRoom, gatewayRequests, joinedDeltas, putThread, reportDetachedFailure, setHoldSuggestionResponse, setSuggestionResponse, spawnDetachedServer, startDetachedServer, stopDetachedServer, tempHome, waitUntil, WsHarness } from "./persistent-room-detached-turn-setup.js";
+import { createRoom, gatewayRequests, joinedDeltas, putThread, reportDetachedFailure, serverOutput, setHoldSuggestionResponse, setSuggestionResponse, spawnDetachedServer, startDetachedServer, stopDetachedServer, tempHome, waitUntil, WsHarness } from "./persistent-room-detached-turn-setup.js";
 
 try {
  await startDetachedServer(undefined, "suggest-model", false, true);
  const observationPath = path.join(tempHome, "long-answer-observations.json");
- await spawnDetachedServer({ silenceMs: 8000, limitMs: 120000 }, { LONG_ANSWER_OBSERVATIONS: observationPath }, [fileURLToPath(new URL("./suggestions-long-answer-observer.ts", import.meta.url))]);
+ await spawnDetachedServer({ silenceMs: 8000, limitMs: 120000 }, { LONG_ANSWER_OBSERVATIONS: observationPath, EXXETA_SUGGESTION_PHASES: "1" }, [fileURLToPath(new URL("./suggestions-long-answer-observer.ts", import.meta.url))]);
  setSuggestionResponse('["A synthetic follow-up"]');
  setHoldSuggestionResponse(true);
  const room = await createRoom("Long Answer Room");
@@ -55,6 +55,10 @@ try {
  assert.equal(socket.frames[result].answerId, socket.frames[complete].answerId);
  assert.deepEqual(socket.frames[result].items, ["A synthetic follow-up"]);
  assert.equal(gatewayRequests.slice(start).filter((entry) => entry.suggestion).length, 1);
+ await waitUntil(() => serverOutput.join("").includes('{"event":"suggestion_phase",'), "phase record", 10000);
+ const phase = JSON.parse(serverOutput.join("").split("\n").find((line) => line.startsWith('{"event":"suggestion_phase",'))!);
+ assert.equal(phase.outcome, "success");
+ assert.ok(phase.lastTextToCompleteMs !== null && phase.contextLength <= 4000 && phase.answerLength > 4000 && phase.items === 1);
  console.log(`phase timestamps ms: lastText=${textAt} completeObserved=${completeAt} completionEmitted=${(snapshot.origin + emission.observedAt).toFixed(3)} providerEntered=${calls[0]!.startedAtHighRes!.toFixed(3)} delivered=${deliveredAt}; provider response held by fixture`);
  socket.close();
 } catch (error) { reportDetachedFailure(error); } finally { await stopDetachedServer(); }
