@@ -20,13 +20,16 @@ const policy = createPersistentRoomCapabilityPolicy({ agentId: "invented", conve
 const fence = roomFence(policy, () => []);
 let calls = 0;
 let lastRequestBytes = 0;
+let failDuringWrite = false;
+const preload = path.join(home, "fail-write.cjs");
+fs.writeFileSync(preload, `const fs = require('node:fs'); const original = fs.writeSync; fs.writeSync = function(fd, ...args) { if (fd > 2) throw Object.assign(new Error('invented write failure'), { code: 'EACCES' }); return original.call(this, fd, ...args); };`);
 const box = {
 	spills: () => [], ownTemp: () => undefined,
 	runFileProgram: async (call: { request: string }) => {
 		calls++;
 		lastRequestBytes = Buffer.byteLength(call.request);
 		const worker = fileURLToPath(new URL("../src/room-box/file-worker.mjs", import.meta.url));
-		const result = spawnSync(process.execPath, [worker], { input: call.request });
+		const result = spawnSync(process.execPath, [...(failDuringWrite ? ["--require", preload] : []), worker], { input: call.request });
 		assert.equal(result.status, 0, String(result.stderr));
 		return { output: result.stdout, ended: "exit code 0", errorOutput: result.stderr };
 	},
@@ -58,9 +61,12 @@ try {
 	assert.equal(fs.readFileSync(file, "utf8"), "saved\n");
 	const fresh = { ...fencePath(fence, "notes.md", "write"), stat: fs.statSync(file) };
 	fs.chmodSync(file, 0o444);
+	const deniedBefore = fs.statSync(file);
 	const denied = await (files.write as any)(fresh, "notes.md", "denied\n", true, undefined, { revision: saved.revision }).then(() => "success", (error: any) => error.code);
-	assert.notEqual(denied, "success", "original must be opened for writing before truncation");
+	assert.equal(denied, "not_permitted", "original must be opened for writing before truncation");
 	assert.equal(fs.readFileSync(file, "utf8"), "saved\n");
+	assert.equal(fs.statSync(file).ino, deniedBefore.ino);
+	assert.equal(fs.statSync(file).mode, deniedBefore.mode);
 	fs.chmodSync(file, 0o644);
 	fs.unlinkSync(file);
 	const missing = await (files.write as any)(fresh, "notes.md", "created\n", true, undefined, { revision: saved.revision }).then(() => "success", (error: any) => error.code);
@@ -88,6 +94,13 @@ try {
 	assert.equal(refused.status, 0);
 	assert.equal(JSON.parse(refused.stdout).code, "ETOOBIG", "worker independently bounds checked input");
 	assert.equal(fs.readFileSync(file, "utf8"), maximum);
+	const maximumRevision = `sha256:${createHash("sha256").update(maximum).digest("hex")}`;
+	const beforeFailure = { ...fencePath(fence, "notes.md", "write"), stat: fs.statSync(file) };
+	failDuringWrite = true;
+	const partial = await (files.write as any)(beforeFailure, "notes.md", "new bytes", true, undefined, { revision: maximumRevision }).then(() => "success", (error: any) => error.code);
+	failDuringWrite = false;
+	assert.equal(partial, "write_outcome_unknown", "a failure after truncation must not be reported as a pre-open refusal");
+	assert.equal(fs.readFileSync(file, "utf8"), "", "the injected write failure happens after truncation");
 } finally {
 	fs.rmSync(home, { recursive: true, force: true });
 }

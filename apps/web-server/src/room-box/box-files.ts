@@ -261,6 +261,8 @@ function refusal(code: string, target: FencedPath, raw: string): RoomFilesError 
 			return new RoomFilesError("file_too_large", tooLargeForTool(target.shown));
 		case "ECHANGED":
 			return new RoomFilesError("file_changed", "The folder changed while it was being listed.");
+		case "EWRITEUNKNOWN":
+			return new RoomFilesError("write_outcome_unknown", "Write outcome is unknown.");
 		case "EPATTERN":
 			return new RoomFilesError("invalid_pattern", "Grep pattern is not a valid JavaScript regular expression.");
 		case "EPERM":

@@ -35,14 +35,16 @@ try {
 	setRoomBoxForTests({ platform: "darwin", windows: null });
 	const owner = { connectionId: "owner", conversationId: "invented-thread" } as any;
 	persistentRoomLiveSessions.set(id, owner);
-	let unknown = false, writes = 0;
+	let unknown = false, writes = 0, failDuringWrite = false;
+	const preload = path.join(home, "fail-write.cjs");
+	fs.writeFileSync(preload, `const fs = require('node:fs'); const original = fs.writeSync; fs.writeSync = function(fd, ...args) { if (fd > 2) throw Object.assign(new Error('invented write failure'), { code: 'EACCES' }); return original.call(this, fd, ...args); };`);
 	let pause: string | null = null;
 	let started: (() => void) | undefined, release: (() => void) | undefined;
 	const box = { spills: () => [], ownTemp: () => undefined, runFileProgram: async (call: { request: string }) => {
 		const request = JSON.parse(call.request);
 		if (pause === request.op) { pause = null; started?.(); await new Promise<void>((resolve) => { release = resolve; }); }
 		const worker = fileURLToPath(new URL("../src/room-box/file-worker.mjs", import.meta.url));
-		const result = spawnSync(process.execPath, [worker], { input: call.request });
+		const result = spawnSync(process.execPath, [...(failDuringWrite && request.op === "write" ? ["--require", preload] : []), worker], { input: call.request });
 		assert.equal(result.status, 0);
 		if (request.op === "write") { writes++; if (unknown) throw new ProgramEnded("time"); }
 		return { output: result.stdout, ended: "exit code 0", errorOutput: result.stderr };
@@ -101,5 +103,14 @@ try {
 		assert.equal(afterDispatch.json().code, "write_outcome_unknown");
 		assert.equal("revision" in afterDispatch.json(), false);
 		assert.equal(fs.readFileSync(file, "utf8"), "sent\n");
+		writePersistentRoomDefaultCapabilityPolicy(policy);
+		const beforePartial = await app.inject({ method: "GET", url, headers: SMOKE_AUTH_HEADERS });
+		assert.equal(beforePartial.statusCode, 200, beforePartial.body);
+		failDuringWrite = true;
+		const partial = await app.inject({ method: "PUT", url, headers: SMOKE_AUTH_HEADERS, payload: { content: "partial failure\n", revision: beforePartial.json().revision } });
+		assert.equal(partial.statusCode, 503, partial.body);
+		assert.equal(partial.json().code, "write_outcome_unknown");
+		assert.equal("revision" in partial.json(), false);
+		assert.equal(fs.readFileSync(file, "utf8"), "", "the injected error occurred after truncation");
 	} finally { remove(); persistentRoomLiveSessions.delete(id); }
 } finally { setRoomBoxForTests(null); await app.close(); fs.rmSync(home, { recursive: true, force: true }); }

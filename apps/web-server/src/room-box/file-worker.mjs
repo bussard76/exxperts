@@ -286,25 +286,32 @@ const ops = {
 		const bytes = Buffer.from(content, "utf8");
 		if (checked) {
 			const fd = fs.openSync(target, O_RDWR | O_NOFOLLOW | NO_WAIT);
+			let writeStarted = false;
 			try {
-				const stat = fs.fstatSync(fd);
-				if (!stat.isFile()) throw new Refused("ENOTFILE");
-				if (stat.dev !== checked.dev || stat.ino !== checked.ino) throw new Refused("ECHANGED");
-				if (stat.size > 131072 || bytes.length > 131072) throw new Refused("ETOOBIG");
-				const current = readAll(fd, stat.size);
-				if (current.length !== stat.size || !Buffer.from(current.toString("utf8"), "utf8").equals(current) || current.includes(0)) throw new Refused("EINVALID");
-				if (!Buffer.from(bytes.toString("utf8"), "utf8").equals(bytes) || bytes.includes(0)) throw new Refused("EINVALID");
-				const revision = `sha256:${createHash("sha256").update(current).digest("hex")}`;
-				const latest = fs.lstatSync(target);
-				const after = fs.fstatSync(fd);
-				if (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs || after.ctimeMs !== stat.ctimeMs || !latest.isFile() || latest.dev !== stat.dev || latest.ino !== stat.ino) throw new Refused("ECHANGED");
-				if (revision !== checked.revision) return { header: { conflict: true, revision } };
-				if (!fitsOnDisk(target, bytes.length)) throw new Refused("ENOROOM");
-				fs.ftruncateSync(fd, 0);
-				let at = 0;
-				while (at < bytes.length) at += fs.writeSync(fd, bytes, at, bytes.length - at, at);
-				return { header: { existed: true, bytes: bytes.length, revision: `sha256:${createHash("sha256").update(bytes).digest("hex")}` } };
-			} finally { fs.closeSync(fd); }
+				try {
+					const stat = fs.fstatSync(fd);
+					if (!stat.isFile()) throw new Refused("ENOTFILE");
+					if (stat.dev !== checked.dev || stat.ino !== checked.ino) throw new Refused("ECHANGED");
+					if (stat.size > 131072 || bytes.length > 131072) throw new Refused("ETOOBIG");
+					const current = readAll(fd, stat.size);
+					if (current.length !== stat.size || !Buffer.from(current.toString("utf8"), "utf8").equals(current) || current.includes(0)) throw new Refused("EINVALID");
+					if (!Buffer.from(bytes.toString("utf8"), "utf8").equals(bytes) || bytes.includes(0)) throw new Refused("EINVALID");
+					const revision = `sha256:${createHash("sha256").update(current).digest("hex")}`;
+					const latest = fs.lstatSync(target);
+					const after = fs.fstatSync(fd);
+					if (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs || after.ctimeMs !== stat.ctimeMs || !latest.isFile() || latest.dev !== stat.dev || latest.ino !== stat.ino) throw new Refused("ECHANGED");
+					if (revision !== checked.revision) return { header: { conflict: true, revision } };
+					if (!fitsOnDisk(target, bytes.length)) throw new Refused("ENOROOM");
+					writeStarted = true;
+					fs.ftruncateSync(fd, 0);
+					let at = 0;
+					while (at < bytes.length) at += fs.writeSync(fd, bytes, at, bytes.length - at, at);
+					return { header: { existed: true, bytes: bytes.length, revision: `sha256:${createHash("sha256").update(bytes).digest("hex")}` } };
+				} finally { fs.closeSync(fd); }
+			} catch (error) {
+				if (writeStarted) throw new Refused("EWRITEUNKNOWN");
+				throw error;
+			}
 		}
 		if (!requireZip) {
 			try {
