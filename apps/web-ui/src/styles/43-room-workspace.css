@@ -350,3 +350,8 @@ html.desktop-app-mac .workspace-tab {
 	.markdown-editor-header { min-height: 64px; }
 	.markdown-editor-title span { max-width: 30vw; }
 }
+
+.markdown-recovery { padding: 12px 20px; border-bottom: 1px solid var(--exx-border); background: var(--exx-surface-raised); }
+.markdown-recovery h2 { margin: 0 0 8px; font-size: 14px; }
+.markdown-recovery > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.markdown-recovery p { margin: 0 auto 0 0; overflow-wrap: anywhere; }

@@ -570,16 +570,20 @@ export function App() {
 	const markdownEditorsRef = useRef(new Map<string, MarkdownEditorHandle>());
 	const markdownDirtyRef = useRef(new Map<string, boolean>());
 	const markdownDirtyCallbacksRef = useRef(new Map<string, (dirty: boolean) => void>());
-	function markdownDirtyCallback(path: string) {
-		let callback = markdownDirtyCallbacksRef.current.get(path);
-		if (!callback) { callback = (dirty) => { markdownDirtyRef.current.set(path, dirty); }; markdownDirtyCallbacksRef.current.set(path, callback); }
+	const [recoveredMarkdown, setRecoveredMarkdown] = useState<Array<{ key: string; room: string; path: string; content: string }>>([]);
+	function markdownKey(path: string): string {
+		return JSON.stringify([workspaceTabs?.agentId, workspaceTabs?.conversationId, path]);
+	}
+	function markdownDirtyCallback(key: string) {
+		let callback = markdownDirtyCallbacksRef.current.get(key);
+		if (!callback) { callback = (dirty) => { markdownDirtyRef.current.set(key, dirty); }; markdownDirtyCallbacksRef.current.set(key, callback); }
 		return callback;
 	}
 	const markdownPendingRef = useRef<{ paths: string[]; action: () => void | Promise<unknown> } | null>(null);
 	const [markdownGuardPath, setMarkdownGuardPath] = useState<string | null>(null);
 	const [markdownGuardBusy, setMarkdownGuardBusy] = useState(false);
 	function guardMarkdown(paths: string[], action: () => void | Promise<unknown>): boolean {
-		const dirty = paths.filter((path) => markdownDirtyRef.current.get(path));
+		const dirty = paths.filter((path) => markdownDirtyRef.current.get(markdownKey(path)));
 		if (!dirty.length) return true;
 		markdownPendingRef.current = { paths: dirty, action };
 		setMarkdownGuardPath(dirty[0]);
@@ -591,11 +595,13 @@ export function App() {
 		if (!pending || choice === "cancel") { markdownPendingRef.current = null; setMarkdownGuardPath(null); return; }
 		const current = pending.paths[0];
 		setMarkdownGuardBusy(true);
-		const editor = markdownEditorsRef.current.get(current);
+		const key = markdownKey(current);
+		const editor = markdownEditorsRef.current.get(key);
 		const ok = editor && (choice === "save" ? await editor.save() : await editor.discard());
+		if (markdownPendingRef.current !== pending) return;
 		setMarkdownGuardBusy(false);
 		if (!ok) { markdownPendingRef.current = null; setMarkdownGuardPath(null); return; }
-		markdownDirtyRef.current.set(current, false);
+		markdownDirtyRef.current.set(key, false);
 		pending.paths.shift();
 		if (pending.paths.length) { setMarkdownGuardPath(pending.paths[0]); return; }
 		markdownPendingRef.current = null;
@@ -789,7 +795,7 @@ export function App() {
 	}
 	function requestCloseWorkspaceTab(path: string): void {
 		if (!guardMarkdown([path], () => requestCloseWorkspaceTab(path))) return;
-		markdownDirtyRef.current.delete(path);
+		markdownDirtyRef.current.delete(markdownKey(path));
 		const active = activeWorkspacePath(rightPaneRef.current);
 		const paths = workspaceTabs?.paths ?? [];
 		const index = paths.indexOf(path);
@@ -803,6 +809,9 @@ export function App() {
 		}
 	}
 	useEffect(() => {
+		markdownPendingRef.current = null;
+		setMarkdownGuardPath(null);
+		setMarkdownGuardBusy(false);
 		setWorkspaceTabs(null);
 		setRightPane((pane) => pane?.kind === "workspaceText" || pane?.kind === "workspaceImage" || pane?.kind === "workspacePdf" || pane?.kind === "workspaceWord" || pane?.kind === "workspaceSpreadsheet" || pane?.kind === "workspaceHtml" || pane?.kind === "workspaceFramed" || pane?.kind === "workspaceLegacyDoc" ? null : pane);
 	}, [persistentChat?.agentId, persistentChat?.conversationId, personChanged]);
@@ -9259,6 +9268,7 @@ export function App() {
 		}
 		return withConnectionBanner(
 			<>
+				{!personChanged && recoveredMarkdown.length > 0 && <section aria-label="Recovered Markdown drafts" className="markdown-recovery"><h2>Recovered Markdown drafts</h2>{recoveredMarkdown.map((draft) => <div key={draft.key}><p>{draft.room}: {draft.path}</p><button type="button" className="landing-action secondary" onClick={() => void navigator.clipboard.writeText(draft.content)}>Copy draft</button><button type="button" className="landing-action secondary" onClick={() => { if (window.confirm("The file may already have changed. Discard this local draft?")) setRecoveredMarkdown((drafts) => drafts.filter((item) => item.key !== draft.key)); }}>Discard local draft</button></div>)}</section>}
 				{gcAssessment && !gcReviewOpen && <TaskStoreGcBanner assessment={gcAssessment} onReview={() => setGcReviewOpen(true)} onDismiss={() => setGcAssessment(null)} />}
 				{gcReviewOpen && gcAssessment && <TaskStoreGcDialog assessment={gcAssessment} busy={gcBusy} onConfirm={() => void confirmTaskStoreGc()} onClose={() => setGcReviewOpen(false)} />}
 				{/* No "finished a response" note here: on Home the room's own card
@@ -9363,7 +9373,10 @@ export function App() {
 					{rightPane && "path" in rightPane && !/\.(md|doc|xls)$/i.test(rightPane.path) && <WorkspaceOpenAction key={JSON.stringify([persistentChat.agentId, persistentChat.conversationId, rightPane.path])} agentId={persistentChat.agentId} conversationId={persistentChat.conversationId} path={rightPane.path} />}
 					{rightPane?.kind === "workspaceLegacyDoc" && <p className="workspace-preview-error">{/\.doc$/i.test(rightPane.path) ? "Save this old .doc file as .docx to preview it here." : "This file type cannot be previewed here."}</p>}
 					{workspaceTabs.paths.filter((path) => /\.(txt|json)$/i.test(path)).map((path) => <div className="workspace-preview-content" key={path} hidden={rightPane?.kind !== "workspaceText" || rightPane.path !== path}><WorkspaceTextPreview agentId={persistentChat.agentId} conversationId={persistentChat.conversationId} path={path} /></div>)}
-					{workspaceTabs.paths.filter((path) => /\.md$/i.test(path)).map((path) => <div className="workspace-preview-content" key={path} hidden={rightPane?.kind !== "workspaceText" || rightPane.path !== path}><MarkdownEditorPane ref={(editor) => { if (editor) markdownEditorsRef.current.set(path, editor); else markdownEditorsRef.current.delete(path); }} agentId={persistentChat.agentId} conversationId={persistentChat.conversationId} path={path} onClose={() => requestCloseWorkspaceTab(path)} onDirtyChange={markdownDirtyCallback(path)} guardOpen={markdownGuardPath !== null} onOpenMarkdown={(next) => openWorkspaceFile({ relativePath: next, extension: ".md" })} /></div>)}
+					{workspaceTabs.paths.filter((path) => /\.md$/i.test(path)).map((path) => {
+						const key = JSON.stringify([persistentChat.agentId, persistentChat.conversationId, path]);
+						return <div className="workspace-preview-content" key={key} hidden={rightPane?.kind !== "workspaceText" || rightPane.path !== path}><MarkdownEditorPane ref={(editor) => { if (editor) markdownEditorsRef.current.set(key, editor); else markdownEditorsRef.current.delete(key); }} agentId={persistentChat.agentId} conversationId={persistentChat.conversationId} path={path} onClose={() => requestCloseWorkspaceTab(path)} onDirtyChange={markdownDirtyCallback(key)} onUnmountDirty={(content) => { if (personHasChanged()) return; const room = persistentChat.displayName; setRecoveredMarkdown((drafts) => [...drafts.filter((draft) => draft.key !== key), { key, room, path, content }]); }} guardOpen={markdownGuardPath !== null} onOpenMarkdown={(next) => openWorkspaceFile({ relativePath: next, extension: ".md" })} /></div>;
+					})}
 					{workspaceTabs.paths.filter((path) => /\.pptx$/i.test(path)).map((path) => <div className="workspace-preview-content" key={path} hidden={rightPane?.kind !== "workspaceFramed" || rightPane.path !== path}><WorkspaceFramedPreview agentId={persistentChat.agentId} conversationId={persistentChat.conversationId} path={path} /></div>)}
 					{workspaceTabs.paths.filter((path) => /\.html?$/i.test(path)).map((path) => <div className="workspace-preview-content" key={path} hidden={rightPane?.kind !== "workspaceHtml" || rightPane.path !== path}><WorkspaceHtmlPreview agentId={persistentChat.agentId} conversationId={persistentChat.conversationId} path={path} /></div>)}
 					{workspaceTabs.paths.filter((path) => /\.xlsx$/i.test(path)).map((path) => <div className="workspace-preview-content" key={path} hidden={rightPane?.kind !== "workspaceSpreadsheet" || rightPane.path !== path}><WorkspaceSpreadsheetPreview agentId={persistentChat.agentId} conversationId={persistentChat.conversationId} path={path} /></div>)}

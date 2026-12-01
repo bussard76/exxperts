@@ -41,6 +41,7 @@ interface Props {
 	path: string;
 	onClose: () => void;
 	onDirtyChange: (dirty: boolean) => void;
+	onUnmountDirty: (draft: string) => void;
 	guardOpen: boolean;
 	onOpenMarkdown?: (path: string) => void;
 }
@@ -426,7 +427,7 @@ function resolveWorkspaceMarkdownPath(currentPath: string, href: string, allowEx
 	return allowExtensionless ? `${resolved}.md` : null;
 }
 
-export const MarkdownEditorPane = forwardRef(function MarkdownEditorPane({ agentId, conversationId, path, onClose, onDirtyChange, onOpenMarkdown, guardOpen }: Props, ref: Ref<MarkdownEditorHandle>) {
+export const MarkdownEditorPane = forwardRef(function MarkdownEditorPane({ agentId, conversationId, path, onClose, onDirtyChange, onUnmountDirty, onOpenMarkdown, guardOpen }: Props, ref: Ref<MarkdownEditorHandle>) {
 	const [file, setFile] = useState<WorkspaceMarkdownFile | null>(null);
 	const fileRef = useRef<WorkspaceMarkdownFile | null>(null);
 	const [draft, setDraft] = useState("");
@@ -447,12 +448,17 @@ export const MarkdownEditorPane = forwardRef(function MarkdownEditorPane({ agent
 		if (area) setRawTaskActive(isTaskLine(area.value, area.selectionStart));
 	}, []);
 	const contentSetterRef = useRef<((content: string) => void) | null>(null);
+	const dirtyNowRef = useRef(false);
+	const unmountDirtyRef = useRef(onUnmountDirty);
+	unmountDirtyRef.current = onUnmountDirty;
+	const reportDirty = useCallback((dirty: boolean) => { dirtyNowRef.current = dirty; onDirtyChange(dirty); }, [onDirtyChange]);
+	useEffect(() => () => { if (dirtyNowRef.current) unmountDirtyRef.current(draftRef.current); }, []);
 
 	const sync = useMarkdownEditorSync({
 		content: file?.content ?? "",
 		path,
 		isSettled: file?.path === path && phase !== "loading",
-		onDirtyChange,
+		onDirtyChange: reportDirty,
 		setContentRef: contentSetterRef,
 	});
 	const { editorKey, isDirty, hasExternalUpdate, setDirty, dismissExternalUpdate, discardAndApplyExternal, markSaved, reconcileServerContent } = sync;
