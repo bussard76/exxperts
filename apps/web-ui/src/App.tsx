@@ -7,6 +7,7 @@ import { WorkspaceImagePreview } from "./components/WorkspaceImagePreview";
 import { WorkspaceFileBrowser } from "./components/WorkspaceFileBrowser";
 import { WorkspaceFileTabs } from "./components/WorkspaceFileTabs";
 import { WorkspaceTextPreview } from "./components/WorkspaceTextPreview";
+import { MarkdownEditorPane, type MarkdownEditorHandle } from "./components/MarkdownEditorPane";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Sidebar } from "./components/Sidebar";
 import { AttachmentsBrowser, AttachmentsEntry, type AttachmentsView } from "./components/attachments-panel";
@@ -566,6 +567,36 @@ export function App() {
 		| { kind: "taskRun"; taskId: string };
 	const [rightPane, setRightPane] = useState<RightPaneOccupant | null>(null);
 	const [workspaceTabs, setWorkspaceTabs] = useState<{ agentId: string; conversationId: string; paths: string[] } | null>(null);
+	const markdownEditorsRef = useRef(new Map<string, MarkdownEditorHandle>());
+	const markdownDirtyRef = useRef(new Map<string, boolean>());
+	const markdownPendingRef = useRef<{ paths: string[]; action: () => void | Promise<unknown> } | null>(null);
+	const [markdownGuardPath, setMarkdownGuardPath] = useState<string | null>(null);
+	const [markdownGuardBusy, setMarkdownGuardBusy] = useState(false);
+	function guardMarkdown(paths: string[], action: () => void | Promise<unknown>): boolean {
+		const dirty = paths.filter((path) => markdownDirtyRef.current.get(path));
+		if (!dirty.length) return true;
+		markdownPendingRef.current = { paths: dirty, action };
+		setMarkdownGuardPath(dirty[0]);
+		return false;
+	}
+	async function resolveMarkdownGuard(choice: "save" | "discard" | "cancel") {
+		if (markdownGuardBusy) return;
+		const pending = markdownPendingRef.current;
+		if (!pending || choice === "cancel") { markdownPendingRef.current = null; setMarkdownGuardPath(null); return; }
+		const current = pending.paths[0];
+		setMarkdownGuardBusy(true);
+		const editor = markdownEditorsRef.current.get(current);
+		const ok = editor && (choice === "save" ? await editor.save() : await editor.discard());
+		setMarkdownGuardBusy(false);
+		if (!ok) { markdownPendingRef.current = null; setMarkdownGuardPath(null); return; }
+		markdownDirtyRef.current.set(current, false);
+		pending.paths.shift();
+		if (pending.paths.length) { setMarkdownGuardPath(pending.paths[0]); return; }
+		markdownPendingRef.current = null;
+		setMarkdownGuardPath(null);
+		void pending.action();
+	}
+
 	// Synchronous mirror for the WS handlers (toast suppression / run-view swap
 	// read the pane at event time, not at closure-capture time).
 	const rightPaneRef = useRef<RightPaneOccupant | null>(null);
@@ -739,6 +770,8 @@ export function App() {
 		const path = entry.relativePath;
 		if (!/\.(md|txt|json|png|jpe?g|gif|webp|svg|pdf|docx|xlsx|html?|pptx|doc|xls|xlsm|drawio|dio)$/i.test(path) || !persistentChat) return;
 		if (activeWorkspacePath(rightPaneRef.current) === path && workspaceTabs?.agentId === persistentChat.agentId && workspaceTabs.conversationId === persistentChat.conversationId) return;
+		const active = activeWorkspacePath(rightPaneRef.current);
+		if (active && !guardMarkdown([active], () => openWorkspaceFile(entry))) return;
 		setArtifactMaximized(false);
 		setWorkspaceTabs((tabs) => {
 			const same = tabs?.agentId === persistentChat.agentId && tabs.conversationId === persistentChat.conversationId;
@@ -748,6 +781,8 @@ export function App() {
 		setRightPane(workspacePaneFor(path));
 	}
 	function requestCloseWorkspaceTab(path: string): void {
+		if (!guardMarkdown([path], () => requestCloseWorkspaceTab(path))) return;
+		markdownDirtyRef.current.delete(path);
 		const active = activeWorkspacePath(rightPaneRef.current);
 		const paths = workspaceTabs?.paths ?? [];
 		const index = paths.indexOf(path);
@@ -7569,6 +7604,7 @@ export function App() {
 	}
 
 	async function openPersistentAgent(target: PersistentAgentTarget, stillWanted: () => boolean = () => true) {
+		if (!guardMarkdown(workspaceTabs?.paths ?? [], () => { void openPersistentAgent(target, stillWanted); })) return;
 		const label = shownRoomName(target.displayName) || "Exxpert";
 		// The server decides a new conversation's model (the room's conversation
 		// row); the resolved row only fills the room's header until the saved
@@ -7734,6 +7770,7 @@ export function App() {
 
 	// `stillWanted` false after the save: the person moved on. The room stays active with nobody in it, which the next status refresh parks.
 	async function openPersistentAgentResume(status: PersistentAgentStatus, stillWanted: () => boolean = () => true) {
+		if (!guardMarkdown(workspaceTabs?.paths ?? [], () => { void openPersistentAgentResume(status, stillWanted); })) return;
 		setPersistentResumeError(null);
 		setHomeStatusLine(null);
 		clearBackgroundActivityBadge(status.id);
@@ -7996,6 +8033,7 @@ export function App() {
 	}
 
 	async function mementoPersistentThread() {
+		if (!guardMarkdown(workspaceTabs?.paths ?? [], () => { void mementoPersistentThread(); })) return;
 		const targetChat = persistentChat;
 		if (!targetChat) return;
 		// Memento always works, even mid-stream: the server stops the current
@@ -8042,6 +8080,7 @@ export function App() {
 	}
 
 	async function restAfterCheckpoint() {
+		if (!guardMarkdown(workspaceTabs?.paths ?? [], () => { void restAfterCheckpoint(); })) return false;
 		const approval = checkpointApprovalResult;
 		const postCheckpointThreadId = approval?.postCheckpoint.activeThreadId;
 		if (approval && postCheckpointThreadId) {
@@ -8517,6 +8556,7 @@ export function App() {
 	// chaining a navigation (the background-answer toast's Open) can stand down
 	// without reading state that only settles on the next render.
 	async function goHome(): Promise<boolean> {
+		if (!guardMarkdown(workspaceTabs?.paths ?? [], () => { void goHome(); })) return false;
 		// A conversation the save that filled the room closed leaves the way Back to rooms does: nothing is saved into it.
 		if (closedByFullSaveRef.current) return restAfterCheckpoint();
 		// Another window has the room: leaving saves nothing over its conversation.
@@ -8790,6 +8830,7 @@ export function App() {
 	// typing into a dead one (refreshPersistentAgentStatus deliberately stands
 	// down while a room is open). Leave the room the way archiving does.
 	function leaveRoomAfterMemento(): void {
+		if (!guardMarkdown(workspaceTabs?.paths ?? [], () => { void leaveRoomAfterMemento(); })) return;
 		if (persistTimerRef.current) {
 			window.clearTimeout(persistTimerRef.current);
 			persistTimerRef.current = null;
@@ -9314,7 +9355,8 @@ export function App() {
 					<WorkspaceFileTabs tabs={workspaceTabs.paths} active={activeWorkspacePath(rightPane)} onSelect={(path) => openWorkspaceFile({ relativePath: path, extension: "" })} onClose={requestCloseWorkspaceTab} onReorder={(paths) => setWorkspaceTabs((tabs) => tabs ? { ...tabs, paths } : tabs)} />
 					{rightPane && "path" in rightPane && !/\.(md|doc|xls)$/i.test(rightPane.path) && <WorkspaceOpenAction key={JSON.stringify([persistentChat.agentId, persistentChat.conversationId, rightPane.path])} agentId={persistentChat.agentId} conversationId={persistentChat.conversationId} path={rightPane.path} />}
 					{rightPane?.kind === "workspaceLegacyDoc" && <p className="workspace-preview-error">{/\.doc$/i.test(rightPane.path) ? "Save this old .doc file as .docx to preview it here." : "This file type cannot be previewed here."}</p>}
-					{workspaceTabs.paths.filter((path) => /\.(md|txt|json)$/i.test(path)).map((path) => <div className="workspace-preview-content" key={path} hidden={rightPane?.kind !== "workspaceText" || rightPane.path !== path}><WorkspaceTextPreview agentId={persistentChat.agentId} conversationId={persistentChat.conversationId} path={path} /></div>)}
+					{workspaceTabs.paths.filter((path) => /\.(txt|json)$/i.test(path)).map((path) => <div className="workspace-preview-content" key={path} hidden={rightPane?.kind !== "workspaceText" || rightPane.path !== path}><WorkspaceTextPreview agentId={persistentChat.agentId} conversationId={persistentChat.conversationId} path={path} /></div>)}
+					{workspaceTabs.paths.filter((path) => /\.md$/i.test(path)).map((path) => <div className="workspace-preview-content" key={path} hidden={rightPane?.kind !== "workspaceText" || rightPane.path !== path}><MarkdownEditorPane ref={(editor) => { if (editor) markdownEditorsRef.current.set(path, editor); else markdownEditorsRef.current.delete(path); }} agentId={persistentChat.agentId} conversationId={persistentChat.conversationId} path={path} onClose={() => requestCloseWorkspaceTab(path)} onDirtyChange={(dirty) => { markdownDirtyRef.current.set(path, dirty); }} guardOpen={markdownGuardPath !== null} onOpenMarkdown={(next) => openWorkspaceFile({ relativePath: next, extension: ".md" })} /></div>)}
 					{workspaceTabs.paths.filter((path) => /\.pptx$/i.test(path)).map((path) => <div className="workspace-preview-content" key={path} hidden={rightPane?.kind !== "workspaceFramed" || rightPane.path !== path}><WorkspaceFramedPreview agentId={persistentChat.agentId} conversationId={persistentChat.conversationId} path={path} /></div>)}
 					{workspaceTabs.paths.filter((path) => /\.html?$/i.test(path)).map((path) => <div className="workspace-preview-content" key={path} hidden={rightPane?.kind !== "workspaceHtml" || rightPane.path !== path}><WorkspaceHtmlPreview agentId={persistentChat.agentId} conversationId={persistentChat.conversationId} path={path} /></div>)}
 					{workspaceTabs.paths.filter((path) => /\.xlsx$/i.test(path)).map((path) => <div className="workspace-preview-content" key={path} hidden={rightPane?.kind !== "workspaceSpreadsheet" || rightPane.path !== path}><WorkspaceSpreadsheetPreview agentId={persistentChat.agentId} conversationId={persistentChat.conversationId} path={path} /></div>)}
@@ -9323,6 +9365,7 @@ export function App() {
 					{workspaceTabs.paths.filter((path) => /\.(png|jpe?g|gif|webp|svg)$/i.test(path)).map((path) => <div className="workspace-preview-content" key={path} hidden={rightPane?.kind !== "workspaceImage" || rightPane.path !== path}><WorkspaceImagePreview agentId={persistentChat.agentId} conversationId={persistentChat.conversationId} path={path} /></div>)}
 				</div>
 			)}
+			{markdownGuardPath && <div className="modal-backdrop"><div className="modal markdown-editor-confirm" role="dialog" aria-modal="true" aria-label="Unsaved changes"><p>Save changes to {markdownGuardPath}?</p><button type="button" disabled={markdownGuardBusy} onClick={() => void resolveMarkdownGuard("cancel")}>Cancel</button><button type="button" disabled={markdownGuardBusy} onClick={() => void resolveMarkdownGuard("discard")}>Discard changes</button><button type="button" disabled={markdownGuardBusy} onClick={() => void resolveMarkdownGuard("save")}>Save and continue</button></div></div>}
 			{rightPane?.kind === "taskRun" && taskState.phase !== "none" && taskState.taskId === rightPane.taskId && (
 				<TaskRunView
 					state={taskState}
