@@ -114,6 +114,7 @@ export type GatewayRequest = {
 	/** The roles of the messages the call carried, in order. */
 	roles: string[];
 	startedAt: number;
+	startedAtHighRes?: number;
 	abortedAt?: number;
 	slow: boolean;
 	hang: boolean;
@@ -174,12 +175,13 @@ export const gateway = http.createServer((req, res) => {
 		const slow = body.includes(SLOW_MARKER);
 		const hang = body.includes(HANG_MARKER);
 		const big = body.includes(BIG_MARKER);
-		const multipart = !suggestion && body.includes(MULTIPART_MARKER);
+		const longAnswer = !suggestion && body.includes("LONG_SUGGESTION_ANSWER");
+		const multipart = !suggestion && (body.includes(MULTIPART_MARKER) || longAnswer);
 		const empty = !suggestion && body.includes(EMPTY_MARKER);
-		const chunks = suggestion ? [suggestionResponse!] : empty ? [""] : multipart ? ["After the tool."] : hang ? HANG_ANSWER_CHUNKS : big ? BIG_ANSWER_CHUNKS : slow ? SLOW_ANSWER_CHUNKS : FAST_ANSWER_CHUNKS;
-		let allowed = suggestion && holdSuggestionResponse ? 0 : slow || hang || big ? 1 : chunks.length;
+		const chunks = suggestion ? [suggestionResponse!] : longAnswer && roles.includes("tool") ? [`LONG_ANSWER_BEGIN${"x".repeat(5000)}LONG_ANSWER_END`, ""] : empty ? [""] : multipart ? ["After the tool."] : hang ? HANG_ANSWER_CHUNKS : big ? BIG_ANSWER_CHUNKS : slow ? SLOW_ANSWER_CHUNKS : FAST_ANSWER_CHUNKS;
+		let allowed = suggestion && holdSuggestionResponse ? 0 : slow || hang || big || (longAnswer && roles.includes("tool")) ? 1 : chunks.length;
 		const record: GatewayRequest = {
-			model, endpoint: String(req.url ?? ""), roles, ...(process.env.T24_OBSERVATION_HOME && body.includes("Prepare a short fictional summary.") ? { syntheticBackground: true } : {}), ...(suggestion ? { suggestion: true, request: { messages, maxTokens: parsed.max_completion_tokens ?? parsed.max_tokens, tools: parsed.tools, reasoningEffort: parsed.reasoning_effort } } : {}), startedAt: Date.now(), slow: slow || big, hang, aborted: false, finished: false, sent: 0,
+			model, endpoint: String(req.url ?? ""), roles, ...(process.env.T24_OBSERVATION_HOME && body.includes("Prepare a short fictional summary.") ? { syntheticBackground: true } : {}), ...(suggestion ? { suggestion: true, request: { messages, maxTokens: parsed.max_completion_tokens ?? parsed.max_tokens, tools: parsed.tools, reasoningEffort: parsed.reasoning_effort } } : {}), startedAt: Date.now(), startedAtHighRes: performance.timeOrigin + performance.now(), slow: slow || big, hang, aborted: false, finished: false, sent: 0,
 			release: (count) => {
 				allowed = count === undefined ? chunks.length : Math.min(chunks.length, allowed + count);
 				writeNext();

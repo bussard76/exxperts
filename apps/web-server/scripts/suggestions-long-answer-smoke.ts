@@ -1,0 +1,60 @@
+import { strict as assert } from "node:assert";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createRoom, gatewayRequests, joinedDeltas, putThread, reportDetachedFailure, setHoldSuggestionResponse, setSuggestionResponse, spawnDetachedServer, startDetachedServer, stopDetachedServer, tempHome, waitUntil, WsHarness } from "./persistent-room-detached-turn-setup.js";
+
+try {
+ await startDetachedServer(undefined, "suggest-model", false, true);
+ const observationPath = path.join(tempHome, "long-answer-observations.json");
+ await spawnDetachedServer({ silenceMs: 8000, limitMs: 120000 }, { LONG_ANSWER_OBSERVATIONS: observationPath }, [fileURLToPath(new URL("./suggestions-long-answer-observer.ts", import.meta.url))]);
+ setSuggestionResponse('["A synthetic follow-up"]');
+ setHoldSuggestionResponse(true);
+ const room = await createRoom("Long Answer Room");
+ const thread = "long_answer";
+ await putThread(room, thread, []);
+ const socket = await WsHarness.connect(room, thread);
+ await socket.waitFor((frame) => frame.type === "ready", "ready");
+ const start = gatewayRequests.length;
+ socket.send({ type: "prompt", text: "LONG_SUGGESTION_ANSWER" });
+ await socket.waitFor((frame) => joinedDeltas([frame], 0).includes("LONG_ANSWER_END"), "last visible text", 0, 10000);
+ const textAt = Date.now();
+ const answer = joinedDeltas(socket.frames, 0);
+ assert.ok(answer.length > 4000);
+ assert.ok(!socket.frames.some((frame) => frame.type === "answer_lifecycle" && frame.phase === "complete"));
+ assert.ok(!gatewayRequests.slice(start).some((entry) => entry.suggestion));
+ const finalCall = gatewayRequests.slice(start).find((entry) => entry.roles.includes("tool") && !entry.suggestion);
+ assert.ok(finalCall, "answer follows a tool result");
+ assert.ok(JSON.stringify(socket.frames).includes("synthetic-tool-output"), "the synthetic tool result reached the real turn");
+ finalCall.release();
+ const complete = await socket.waitFor((frame) => frame.type === "answer_lifecycle" && frame.phase === "complete", "completion", 0, 10000);
+ const completeAt = Date.now();
+ await waitUntil(() => gatewayRequests.slice(start).some((entry) => entry.suggestion), "suggestion provider entered", 10000);
+ const calls = gatewayRequests.slice(start).filter((entry) => entry.suggestion);
+ assert.equal(calls.length, 1);
+ assert.equal(calls[0]!.model, "suggest-model");
+ assert.equal(calls[0]!.endpoint, "/v1/chat/completions");
+ let snapshot: any;
+ await waitUntil(() => {
+  try { snapshot = JSON.parse(fs.readFileSync(observationPath, "utf8")); return snapshot.observations.some((entry: any) => entry.kind === "emission" && entry.phase === "complete" && entry.answerId === socket.frames[complete].answerId); } catch { return false; }
+ }, "server lifecycle emission observed", 10000);
+ assert.equal(snapshot.failed, false);
+ const emission = snapshot.observations.find((entry: any) => entry.kind === "emission" && entry.phase === "complete" && entry.answerId === socket.frames[complete].answerId);
+ assert.ok(snapshot.origin + emission.observedAt < calls[0]!.startedAtHighRes!, "completion emitted before the provider request");
+ assert.ok(!socket.frames.some((frame) => frame.type === "suggestions"));
+ const content = calls[0]!.request!.messages.find((entry: any) => entry.role === "user").content;
+ const context = typeof content === "string" ? content : content.map((part: any) => part.text ?? "").join("");
+ assert.ok(context.length <= 4000);
+ assert.ok(context.includes("LONG_SUGGESTION_ANSWER"), "latest question remains intact");
+ assert.ok(context.endsWith("LONG_ANSWER_END"));
+ assert.ok(!context.includes("LONG_ANSWER_BEGIN"));
+ assert.ok(!context.includes("synthetic-tool-output"));
+ calls[0]!.release();
+ const result = await socket.waitFor((frame) => frame.type === "suggestions", "suggestion delivery", complete, 10000);
+ const deliveredAt = Date.now();
+ assert.equal(socket.frames[result].answerId, socket.frames[complete].answerId);
+ assert.deepEqual(socket.frames[result].items, ["A synthetic follow-up"]);
+ assert.equal(gatewayRequests.slice(start).filter((entry) => entry.suggestion).length, 1);
+ console.log(`phase timestamps ms: lastText=${textAt} completeObserved=${completeAt} completionEmitted=${(snapshot.origin + emission.observedAt).toFixed(3)} providerEntered=${calls[0]!.startedAtHighRes!.toFixed(3)} delivered=${deliveredAt}; provider response held by fixture`);
+ socket.close();
+} catch (error) { reportDetachedFailure(error); } finally { await stopDetachedServer(); }

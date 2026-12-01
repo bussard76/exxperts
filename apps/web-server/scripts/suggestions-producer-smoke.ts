@@ -81,7 +81,7 @@ try {
 	const longRequest = gatewayRequests.slice(longRequests).find((entry) => entry.suggestion)?.request;
 	const longContent = longRequest?.messages.find((entry: any) => entry.role === "user")?.content;
 	const longContext = typeof longContent === "string" ? longContent : longContent?.map((part: any) => part.text ?? "").join("");
-	assert(typeof longContext === "string" && longContext.length <= 4000 && longContext.includes("Quick answer."), "long context keeps the newest text within 4000 string units");
+	assert(longContext === `User: Long question ${"x".repeat(5000)}`, "an oversized latest question is preserved intact without optional context");
 	socket.close();
 	const reconnected = await WsHarness.connect(room, thread);
 	await reconnected.waitFor((frame) => frame.type === "ready", "reconnected ready");
