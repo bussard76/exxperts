@@ -2106,7 +2106,21 @@ app.get("/ws", { websocket: true, exposeHeadRoute: false }, async (socket, req) 
 				if (controller.signal.aborted || suggestionRuns.get(key)?.answerId !== answerId || persistentRoomLiveSessions.get(persistentAgentIdForSession)?.connectionId !== leader || !sink) return;
 				let items: string[] = [];
 				try {
-					const parsed: unknown = JSON.parse(result.text);
+					const text = result.text;
+					const start = text.indexOf("[");
+					let end = -1, depth = 0, quoted = false, escaped = false;
+					for (let i = start; i >= 0 && i < text.length; i++) {
+						const char = text[i];
+						if (quoted) {
+							if (escaped) escaped = false;
+							else if (char === "\\") escaped = true;
+							else if (char === '"') quoted = false;
+						} else if (char === '"') quoted = true;
+						else if (char === "[") depth++;
+						else if (char === "]" && --depth === 0) { end = i; break; }
+					}
+					if (start < 0 || end < 0 || /[\[\]]/.test(text.slice(0, start) + text.slice(end + 1))) throw new Error("invalid suggestions");
+					const parsed: unknown = JSON.parse(text.slice(start, end + 1));
 					if (!result.truncated && Array.isArray(parsed) && parsed.every((item) => typeof item === "string")) items = [...new Set(parsed.map((item: string) => item.trim().replace(/[\r\n]+/g, " ").slice(0, 200)).filter(Boolean))].slice(0, 3);
 				} catch {}
 				sink(JSON.stringify({ type: "suggestions", roomId: persistentAgentIdForSession, threadId: persistentConversationId, answerId, items }));

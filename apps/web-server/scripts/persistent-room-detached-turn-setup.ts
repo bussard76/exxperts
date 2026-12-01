@@ -140,7 +140,8 @@ export async function syncObservationGateway(): Promise<void> {
  });
 }
 export let suggestionResponse: string | undefined;
-export function setSuggestionResponse(value: string): void { suggestionResponse = value; }
+let suggestionFinishReason: "stop" | "length" = "stop";
+export function setSuggestionResponse(value: string, finishReason: "stop" | "length" = "stop"): void { suggestionResponse = value; suggestionFinishReason = finishReason; }
 export let holdSuggestionResponse = false;
 export function setHoldSuggestionResponse(value: boolean): void { holdSuggestionResponse = value; }
 
@@ -220,7 +221,7 @@ export const gateway = http.createServer((req, res) => {
 			if (index < chunks.length || hang) return;
 			res.write(sseChunk({
 				...base,
-				choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+				choices: [{ index: 0, delta: {}, finish_reason: suggestion ? suggestionFinishReason : "stop" }],
 				usage: { prompt_tokens: 120, completion_tokens: empty ? 0 : 30, total_tokens: empty ? 120 : 150 },
 			}));
 			res.write("data: [DONE]\n\n");

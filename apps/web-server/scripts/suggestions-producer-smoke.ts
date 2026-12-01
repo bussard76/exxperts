@@ -68,9 +68,31 @@ try {
 	const invalidComplete = await socket.waitFor((frame) => frame.type === "answer_lifecycle" && frame.phase === "complete", "invalid JSON completion", secondComplete + 1);
 	const invalidResult = await socket.waitFor((frame) => frame.type === "suggestions", "invalid JSON result", invalidComplete);
 	assert(JSON.stringify(socket.frames[invalidResult].items) === "[]", "invalid JSON yields an empty list");
+	for (const [response, expected] of [
+		['```json\n["Fence [and] \\"quotes\\""]\n```', ['Fence [and] "quotes"']],
+		['Here: ["A follow-up"] Thanks.', ['A follow-up']],
+		['["valid"] and ["other"]', []],
+		['["valid"] and ["broken"', []],
+		['["mixed", 1]', []],
+		['["bad",]', []],
+	] as const) {
+		setSuggestionResponse(response);
+		const start = socket.frames.length;
+		socket.send({ type: "prompt", text: "Parse a synthetic response" });
+		const completed = await socket.waitFor((frame) => frame.type === "answer_lifecycle" && frame.phase === "complete", "parser completion", start);
+		const parsed = await socket.waitFor((frame) => frame.type === "suggestions", "parser result", completed);
+		assert(JSON.stringify(socket.frames[parsed].items) === JSON.stringify(expected), `response variant produces expected items`);
+	}
+	setSuggestionResponse('["complete but truncated"]', "length");
+	const truncatedStart = socket.frames.length;
+	socket.send({ type: "prompt", text: "A truncated response" });
+	const truncatedComplete = await socket.waitFor((frame) => frame.type === "answer_lifecycle" && frame.phase === "complete", "truncated completion", truncatedStart);
+	const truncatedResult = await socket.waitFor((frame) => frame.type === "suggestions", "truncated result", truncatedComplete);
+	assert(JSON.stringify(socket.frames[truncatedResult].items) === "[]", "a length-stopped response is rejected even when its JSON is complete");
+	const boundedStart = socket.frames.length;
 	setSuggestionResponse(JSON.stringify(["x".repeat(250), " ", "second", "third", "fourth"]));
 	socket.send({ type: "prompt", text: "Give me short ideas" });
-	const boundedComplete = await socket.waitFor((frame) => frame.type === "answer_lifecycle" && frame.phase === "complete", "bounded completion", invalidResult + 1);
+	const boundedComplete = await socket.waitFor((frame) => frame.type === "answer_lifecycle" && frame.phase === "complete", "bounded completion", boundedStart);
 	const boundedResult = await socket.waitFor((frame) => frame.type === "suggestions", "bounded result", boundedComplete);
 	assert(JSON.stringify(socket.frames[boundedResult].items) === JSON.stringify(["x".repeat(200), "second", "third"]), "suggestions discard empty entries, cap length and keep at most three");
 	setSuggestionResponse('["Next question?"]');
