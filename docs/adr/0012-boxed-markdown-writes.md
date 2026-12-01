@@ -41,6 +41,14 @@ Option A. Decided by Sascha on 2026-12-01: “ja annehmen”.
 
 The accepted operation retains the residual race with external writers between the final revision check and rename. Before building, define and test macOS owner, mode, ACLs, extended attributes and tags when replacing the file; preserve required metadata safely or explicitly resolve any loss and failure behavior.
 
+### Amendment — 2026-12-01
+
+Front relayed Sascha's response in `msg_89a7ad5f511c` on 2026-12-01: “Aber wenn das passiert, ist die Änderung halt weg. Das ist ja nun nicht so schlimm, oder?” This addresses the loss of a pending edit if the server crashes.
+
+Front's interpretation in `msg_89a7ad5f511c` on 2026-12-01 is to use the existing fenced writer process, with no new helper, process type or exclusive writer/owner protocol. A temporary file in the same directory and atomic rename must leave the destination completely old or completely new, never partial. Leftover temporary files are cleaned on a later save or startup only when ownership is proven, or have a harmless, hidden reserved name.
+
+This interpretation supersedes the R4 helper/ownership decision proposal. It does not change effective workspace grants, request-time path safeguards, the revision conflict check, or the required evaluation and testing of Mac metadata effects. A metadata-only Mac probe remains conditional if needed.
+
 ## Consequences
 
 The Controller must revise the task's exact route and internal operation contracts, error and conflict states, ownership, permissions, metadata behavior, and race boundaries and obtain a fresh architecture spec review. The route and dependency additions still need their level-2 approval. No option expands workspace grants or permits external image fetching.
