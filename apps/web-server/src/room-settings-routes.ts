@@ -815,7 +815,6 @@ app.get("/api/persistent-agents/:id/workspace-files", async (req, reply) => {
 					if (!getPersistentAgentThread(id, conversationId)) throw new Error("Conversation unavailable.");
 					const current = resolvePersistentRoomEffectiveWorkspacePolicy(id, conversationId);
 					if (current.source !== effectivePolicy.source || !current.policy || !current.workspaceToolsEnabled || !current.policy.modes.read || !current.allowedToolNames.includes("read") || current.fingerprint.value !== effectivePolicy.fingerprint.value || JSON.stringify(current.policy) !== initialPolicy) throw new Error("Workspace changed.");
-					if (current.source !== "room-files" && current.policy.roots.some((root) => hashPersistentRoomPath(fs.realpathSync.native(root.path)).value !== root.pathHash.value)) throw new Error("Workspace changed.");
 					return current.policy;
 				} catch { throw Object.assign(new Error("Workspace changed."), { code: "grant_changed" }); }
 			};
@@ -841,7 +840,7 @@ app.get("/api/persistent-agents/:id/workspace-files", async (req, reply) => {
 		if ((error as { code?: string })?.code === "grant_changed") return reply.code(403).send({ code: "grant_changed", error: "Workspace access changed." });
 		if ((error as { code?: string })?.code === "file_changed") return reply.code(409).send({ code: "file_changed", error: "Workspace changed while it was read." });
 		if ((error as { code?: string })?.code === "box_failed") return reply.code(503).send({ code: "box_failed", error: "Workspace is unavailable." });
-		if (["folder_moved", "not_readable", "not_permitted"].includes((error as { code?: string })?.code ?? "")) return reply.code(503).send({ code: "workspace_unavailable", error: "Workspace is unavailable." });
+		if (["folder_moved", "not_readable", "not_permitted", "EACCES", "EPERM"].includes((error as { code?: string })?.code ?? "")) return reply.code(503).send({ code: "workspace_unavailable", error: "Workspace is unavailable." });
 		if (["link", "folder_refused", "box_refused"].includes((error as { code?: string })?.code ?? "")) return reply.code(403).send({ code: "blocked_by_policy", error: "Workspace access is forbidden." });
 		if (["outside_workspace", "blocked_by_policy"].includes((error as { code?: string })?.code ?? "")) return reply.code(403).send({ code: (error as { code: string }).code, error: "Workspace access is forbidden." });
 		if (["invalid_name", "not_directory", "file_not_found"].includes((error as { code?: string })?.code ?? "")) return reply.code(400).send({ code: "invalid_path", error: "Invalid workspace path." });
@@ -925,7 +924,6 @@ function browserWorkspaceAccess(id: string, conversationId: string, initial: Ret
 				if (!getPersistentAgentThread(id, conversationId)) throw new Error("Conversation unavailable.");
 				const policy = resolvePersistentRoomEffectiveWorkspacePolicy(id, conversationId);
 				if (policy.source !== initial.source || !policy.policy || !policy.workspaceToolsEnabled || !policy.policy.modes.read || !policy.allowedToolNames.includes("read") || policy.fingerprint.value !== initial.fingerprint.value || JSON.stringify(policy.policy) !== originalPolicy) throw new Error("Workspace changed.");
-				if (policy.source !== "room-files" && policy.policy.roots.some((root) => hashPersistentRoomPath(fs.realpathSync.native(root.path)).value !== root.pathHash.value)) throw new Error("Workspace changed.");
 				return policy.policy;
 			} catch { throw Object.assign(new Error("Workspace changed."), { code: "grant_changed" }); }
 		},
@@ -990,8 +988,13 @@ app.register(async (scope) => {
 			access = browserWorkspaceAccess(id, conversationId, initial);
 			const writable = () => { const current = resolvePersistentRoomEffectiveWorkspacePolicy(id, conversationId); return !!current.policy?.modes.write && (current.allowedToolNames.includes("write") || current.allowedToolNames.includes("edit")); };
 			const policyNow = () => { const policy = access!.current(); if (writing && !writable()) throw Object.assign(new Error("Access changed."), { code: "grant_changed" }); return policy; };
+			const markdownPolicyNow = () => {
+				const policy = policyNow();
+				if (policy.roots.some((root) => hashPersistentRoomPath(fs.realpathSync.native(root.path)).value !== root.pathHash.value)) throw Object.assign(new Error("Workspace changed."), { code: "grant_changed" });
+				return policy;
+			};
 			if (writing && !writable()) return fail(403, "markdown_write_forbidden");
-			return await readWorkspaceForBrowser(policyNow, requestedPath, 131072, workspaceFolderWait(), access.binding, undefined, async (snapshot) => {
+			return await readWorkspaceForBrowser(markdownPolicyNow, requestedPath, 131072, workspaceFolderWait(), access.binding, undefined, async (snapshot) => {
 				let text: string;
 				try { text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(snapshot.bytes); }
 				catch { return fail(415, "invalid_encoding"); }

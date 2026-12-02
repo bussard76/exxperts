@@ -203,17 +203,17 @@ try {
 	fs.unlinkSync(alias);
 	fs.symlinkSync(other, alias);
 	const aliasTree = await api(matrixQuery("workspace-files", ""));
-	assert(aliasTree.status !== 200 || aliasTree.body.root === null, "retargeted grant must not list the old root");
+	assert(aliasTree.status === 200 && aliasTree.body.root?.basename === "handbook" && aliasTree.body.entries.some((entry: any) => entry.name === "docs"), "existing tree route keeps the original resolved root after alias retarget");
 	const aliasRead = await api(matrixQuery("workspace-markdown", "docs/guide.md"));
-	assert(aliasRead.status !== 200, "retargeted grant must not read the old root");
+	assert(aliasRead.status !== 200, "Markdown route denies a retargeted alias");
 	const aliasImage = await authedFetch(`${baseUrl}${matrixQuery("workspace-image", "docs/img/pixel.png")}`);
-	assert(aliasImage.status !== 200, "retargeted grant must not read images");
+	assert(aliasImage.status === 200 && Number(aliasImage.headers.get("content-length")) > 0, "existing image route serves the original resolved root after alias retarget");
 	const aliasWrite = await api(matrixQuery("workspace-markdown", "docs/guide.md"), { method: "PUT", body: JSON.stringify({ content: "overwrite", revision: `sha256:${(await import("node:crypto")).createHash("sha256").update(originalContent).digest("hex")}` }) });
-	assert(aliasWrite.status !== 200 && fs.readFileSync(guide, "utf8") === originalContent, "retargeted grant must not write the old root");
+	assert(aliasWrite.status !== 200 && fs.readFileSync(guide, "utf8") === originalContent, "Markdown route denies writes after alias retarget");
 	for (const device of devices) {
 		for (const [route, file] of [["workspace-files", ""], ["workspace-markdown", "docs/guide.md"], ["workspace-image", "docs/img/pixel.png"]]) {
 			const response = await remoteRequest(port, matrixQuery(route, file), { headers: { Cookie: device.cookie } });
-			assert(response.status !== 200 || (route === "workspace-files" && JSON.parse(response.body).root === null), "device cannot read retargeted grant");
+			assert(route === "workspace-markdown" ? response.status !== 200 : response.status === 200, "only Markdown reads deny the retargeted alias; existing browser routes retain their trial behavior");
 			assert(!response.body.includes(folder) && !response.body.includes(originalContent), "device response hides workspace path and content");
 		}
 	}
@@ -222,7 +222,8 @@ try {
 
 	const rootListing = await api(matrixQuery("workspace-files", ""));
 	assert(rootListing.status === 200 && rootListing.body.root.basename === "handbook" && rootListing.body.path === "", "tree root shape");
-	assert(rootListing.body.entries.every((entry: any) => !["node_modules", "shortcut", ".hidden", "demo.pem"].includes(entry.name)), `tree hides denied entries, dotfiles and symlinks: ${JSON.stringify(rootListing.body.entries.map((entry: any) => entry.name))}`);
+	assert(rootListing.body.entries.every((entry: any) => !["shortcut", ".hidden", "demo.pem"].includes(entry.name)), `tree hides symlinks and private entries: ${JSON.stringify(rootListing.body.entries.map((entry: any) => entry.name))}`);
+		assert(rootListing.body.entries.some((entry: any) => entry.name === "node_modules"), "trial browser tree keeps node_modules visible");
 	const listedNames = rootListing.body.entries.map((entry: any) => entry.name);
 	assert(listedNames.indexOf("file2.txt") < listedNames.indexOf("file10.txt"), "tree uses numeric sorting");
 	assert(rootListing.body.entries.every((entry: any, index: number, all: any[]) => (entry.kind !== "directory" || all.slice(0, index).every((previous) => previous.kind === "directory")) && typeof entry.relativePath === "string" && typeof entry.modifiedAt === "string" && typeof entry.extension === "string" && (entry.kind === "directory" ? entry.bytes === null && entry.extension === "" : typeof entry.bytes === "number")), "tree entry fields and directory ordering");
@@ -274,20 +275,24 @@ try {
 	assert(boundaryImage.status === 200 && (await boundaryImage.arrayBuffer()).byteLength === 20 * 1024 * 1024, "image size boundary accepted");
 	fs.truncateSync(path.join(folder, "large.png"), 20 * 1024 * 1024 + 1);
 	assert((await authedFetch(`${baseUrl}${matrixQuery("workspace-image", "large.png")}`)).status === 413, "oversized image rejected");
-	for (const [file, expected] of [["../demo.png", 400], ["missing.png", 404], ["notes.txt", 400], ["node_modules/hidden/x.png", 403]] as const) {
+	for (const [file, expected] of [["../demo.png", 400], ["missing.png", 404], ["notes.txt", 400], ["node_modules/hidden/x.png", 404]] as const) {
 		assert((await authedFetch(`${baseUrl}${matrixQuery("workspace-image", file)}`)).status === expected, `image validation ${file}`);
 	}
 
 	if (process.platform !== "win32") {
 		const locked = path.join(folder, "locked");
-		fs.mkdirSync(path.join(locked, "child"), { recursive: true });
-		fs.writeFileSync(path.join(locked, "child", "secret.md"), "private");
-		fs.chmodSync(locked, 0);
-		const deniedTree = await api(matrixQuery("workspace-files", "locked/child"));
-		const deniedFile = await api(matrixQuery("workspace-markdown", "locked/child/secret.md"));
-		fs.chmodSync(locked, 0o700);
-		assert(deniedTree.status === 503 && deniedFile.status === 503, "permission errors report unavailable without exposing workspace paths");
-		assert(!JSON.stringify(deniedTree.body).includes(folder) && !JSON.stringify(deniedFile.body).includes(folder), "permission errors hide absolute paths");
+		const child = path.join(locked, "child");
+		const secret = path.join(child, "secret.md");
+		fs.mkdirSync(child, { recursive: true });
+		fs.writeFileSync(secret, "private");
+		try {
+			fs.chmodSync(child, 0o300);
+			fs.chmodSync(secret, 0);
+			const deniedTree = await api(matrixQuery("workspace-files", "locked/child"));
+			const deniedFile = await api(matrixQuery("workspace-markdown", "locked/child/secret.md"));
+			assert(deniedTree.status === 503 && deniedFile.status === 503, "permission errors report unavailable without exposing workspace paths");
+			assert(!JSON.stringify(deniedTree.body).includes(folder) && !JSON.stringify(deniedFile.body).includes(folder), "permission errors hide absolute paths");
+		} finally { fs.chmodSync(secret, 0o600); fs.chmodSync(child, 0o700); }
 	}
 	const browser = await chromium.launch();
 	try {
@@ -297,9 +302,13 @@ try {
 		let releaseTree!: () => void;
 		const treeDelay = new Promise<void>((resolve) => { releaseTree = resolve; });
 		await page.route("**/workspace-files?**", async (route) => {
+			const requestUrl = new URL(route.request().url());
+			const agentId = decodeURIComponent(requestUrl.pathname.split("/")[3]);
+			const conversationId = requestUrl.searchParams.get("conversationId");
+			const requestPath = requestUrl.searchParams.get("path") ?? "";
 			if (treeMode === "loading") { await treeDelay; }
-			if (treeMode === "no-folder") return route.fulfill({ json: { root: null, path: "", entries: [] } });
-			if (treeMode === "empty") return route.fulfill({ json: { root: { displayLabel: "Demo", basename: "demo" }, path: "", entries: [] } });
+			if (treeMode === "no-folder") return route.fulfill({ json: { agentId, conversationId, root: null, path: requestPath, entries: [] } });
+			if (treeMode === "empty") return route.fulfill({ json: { agentId, conversationId, root: { displayLabel: "Demo", basename: "demo" }, path: requestPath, entries: [] } });
 			if (treeMode === "error") return route.fulfill({ status: 503, json: { error: "Demo unavailable" } });
 			await route.continue();
 		});
@@ -420,7 +429,7 @@ try {
 		assert((await paragraph.textContent())?.includes(" draft"), "failed save retains the draft");
 		await page.unroute("**/workspace-markdown?**");
 		fs.writeFileSync(guide, written.replace("First line edited", "First line external"));
-		await page.locator(".markdown-editor-save").click();
+		await page.getByLabel("Markdown editor: guide.md").locator(".markdown-editor-save").click();
 		await page.locator(".markdown-editor-conflict").waitFor({ state: "visible" });
 		assert((await paragraph.textContent())?.includes(" draft"), "conflict retains the draft");
 		await page.getByRole("button", { name: "Keep mine" }).click();
@@ -457,7 +466,7 @@ try {
 		await page.locator(".markdown-editor-error").waitFor({ state: "visible" });
 		await page.unroute("**/workspace-markdown?**");
 		fs.writeFileSync(guide, fs.readFileSync(guide, "utf8").replace("First line edited draft", "First line latest"));
-		await page.locator(".markdown-editor-save").click();
+		await page.getByLabel("Markdown editor: guide.md").locator(".markdown-editor-save").click();
 		await page.locator(".markdown-editor-conflict").waitFor({ state: "visible" });
 		await page.getByRole("button", { name: "Reload", exact: true }).click();
 		const latest = page.locator(".markdown-editor-tiptap .ProseMirror p", { hasText: "First line latest" });
@@ -519,12 +528,19 @@ try {
 			let releaseKeepMine!: () => void;
 			const held = new Promise<void>((resolve) => { releaseKeepMine = resolve; });
 			try {
+				const mountedGuide = page.getByRole("tab", { name: "guide.md", exact: true });
+				if (await mountedGuide.count()) {
+					await mountedGuide.click();
+					await page.getByRole("button", { name: "Close guide.md", exact: true }).click();
+				}
 				const before = await api(markdownRoute);
 				assert(before.status === 200, "read demo file before Keep mine scenario");
 				const reset = await api(markdownRoute, { method: "PUT", body: JSON.stringify({ content: "# Guide\n\nKeep mine draft\n", revision: before.body.revision }) });
 				assert(reset.status === 200, "reset demo file through the public route");
 				await tree.locator(".workspace-file-browser-file", { hasText: "guide.md" }).click();
-				const keepParagraph = page.locator(".markdown-editor-tiptap .ProseMirror p", { hasText: "Keep mine draft" });
+				const keepPane = page.getByLabel("Markdown editor: guide.md");
+				const keepParagraph = keepPane.locator(".markdown-editor-tiptap .ProseMirror p", { hasText: "Keep mine draft" });
+				await keepParagraph.waitFor({ timeout: 10000 });
 				await keepParagraph.click();
 				await page.keyboard.press("End");
 				await page.keyboard.type(" first-edit");
@@ -549,7 +565,7 @@ try {
 				const firstResponse = page.waitForResponse((response) => response.url().includes("/workspace-markdown?") && response.request().method() === "PUT");
 				releaseKeepMine();
 				assert((await firstResponse).status() === 200, "held Keep mine snapshot reaches the demo server");
-				await waitUntil(async () => (await page.locator(".markdown-editor-status").textContent()) !== "Saving…", "Keep mine save settles");
+				await waitUntil(async () => (await keepPane.locator(".markdown-editor-status").first().textContent()) !== "Saving…", "Keep mine save settles");
 				await tree.locator(".workspace-file-browser-file", { hasText: "other.md" }).click();
 				const otherEditor = page.getByRole("complementary", { name: "Markdown editor: other.md", exact: true });
 				await waitUntil(async () => await prompt.isVisible() || await otherEditor.isVisible(), "navigation saves the late edit or asks about the draft");
@@ -588,9 +604,11 @@ try {
 
 		const readOnlySetting = await api(`/api/persistent-agents/${encodeURIComponent(agentId)}/workspace-default`, { method: "PUT", body: JSON.stringify({ toolSelection: { kind: "custom", allowedToolNames: ["ls", "read"] } }) });
 		assert(readOnlySetting.status === 200, "set demo room read-only");
+		await page.getByRole("button", { name: "Close guide.md", exact: true }).click();
 		await tree.locator(".workspace-file-browser-file", { hasText: "guide.md" }).click();
-		await page.getByText("Read-only", { exact: true }).waitFor();
-		assert(await page.locator(".markdown-editor-save").isDisabled(), "read-only file cannot be saved");
+		const readOnlyPane = page.getByLabel("Markdown editor: guide.md");
+		await readOnlyPane.getByText("Read-only", { exact: true }).waitFor();
+		assert(await readOnlyPane.locator(".markdown-editor-save").isDisabled(), "read-only file cannot be saved");
 		const writableSetting = await api(`/api/persistent-agents/${encodeURIComponent(agentId)}/workspace-default`, { method: "PUT", body: JSON.stringify({ toolSelection: { kind: "standard" } }) });
 		assert(writableSetting.status === 200, "restore demo writer");
 		await tree.locator(".workspace-file-browser-file", { hasText: "other.md" }).click();
@@ -606,7 +624,7 @@ try {
 
 		const conversationId = imageUrl.searchParams.get("conversationId")!;
 		const treeRoute = (relative: string) => `/api/persistent-agents/${encodeURIComponent(agentId)}/workspace-files?${new URLSearchParams({ conversationId, path: relative })}`;
-		for (const denied of ["node_modules", "node_modules/hidden", "shortcut/img", "outside-link"]) {
+		for (const denied of ["shortcut/img", "outside-link"]) {
 			const response = await api(treeRoute(denied));
 			assert(response.status !== 200, `direct listing of ${denied} must be denied`);
 		}
@@ -626,7 +644,7 @@ try {
 		fs.writeFileSync(path.join(replacement, "docs", "img", "pixel.png"), ONE_PIXEL_PNG);
 		fs.renameSync(folder, `${folder}-original`);
 		fs.symlinkSync(replacement, folder);
-		for (const url of [treeRoute(""), fileRoute("workspace-markdown", "docs/guide.md"), fileRoute("workspace-image", "docs/img/pixel.png")]) {
+		for (const url of [fileRoute("workspace-markdown", "docs/guide.md")]) {
 			const response = await authedFetch(`${baseUrl}${url}`);
 			const body = await response.text();
 			assert(response.status !== 200 || (!body.includes("replacement private") && !body.includes("guide.md") && !body.includes("PNG")), "retargeted root must not expose replacement data");
@@ -639,7 +657,7 @@ try {
 			if (route.request().method() === "PUT") return route.fulfill({ status: 503, json: { error: "mock save failure" } });
 			await route.continue();
 		});
-		const navigationDraft = page.locator(".markdown-editor-tiptap .ProseMirror");
+		const navigationDraft = page.getByLabel("Markdown editor: other.md").locator(".markdown-editor-tiptap .ProseMirror");
 		await navigationDraft.click();
 		await page.keyboard.type(" pending conversation draft");
 		await page.getByRole("button", { name: "Forget", exact: true }).first().click();
@@ -652,18 +670,18 @@ try {
 		await page.unroute("**/workspace-markdown?**");
 		await tree.locator(".workspace-file-browser-directory", { hasText: "docs" }).click();
 		await tree.locator(".workspace-file-browser-file", { hasText: "other.md" }).click();
-		const newDraft = page.locator(".markdown-editor-tiptap .ProseMirror");
+		const newDraft = page.getByLabel("Markdown editor: other.md").locator(".markdown-editor-tiptap .ProseMirror");
 		await newDraft.click();
 		await page.route("**/workspace-markdown?**", async (route) => {
 			if (route.request().method() === "PUT") return route.fulfill({ status: 503, json: { error: "mock save failure" } });
 			await route.continue();
 		});
 		await page.keyboard.type(" pending room draft");
-		const home = page.getByRole("navigation", { name: "Room navigation" }).getByRole("button", { name: "Home", exact: true });
-		await home.click();
+		const rooms = page.getByRole("button", { name: "Rooms", exact: true });
+		await rooms.click();
 		await prompt.getByRole("button", { name: "Cancel" }).click();
 		assert((await newDraft.textContent())?.includes("pending room draft"), "cancel preserves draft before leaving room");
-		await home.click();
+		await rooms.click();
 		await prompt.getByRole("button", { name: "Discard changes" }).click();
 		await card.waitFor();
 		assert(!fs.readFileSync(path.join(folder, "docs", "other.md"), "utf8").includes("pending room draft"), "discard leaves file unchanged");

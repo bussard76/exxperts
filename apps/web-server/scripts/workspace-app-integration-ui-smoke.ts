@@ -87,14 +87,20 @@ try {
 		let unsupportedRequests = 0;
 		await page.route("**/api/persistent-agents/**/workspace-files?**", async (route) => {
 			const url = new URL(route.request().url()), id = decodeURIComponent(url.pathname.split("/")[3]), conversationId = url.searchParams.get("conversationId");
-			const entries = ["invented.xlsx", "notes.txt", "example.md", "example.json", "sketch.excalidraw", "old.doc", "old.xls", "macro.xlsm", "diagram.drawio", "diagram.dio", "auth.png", "lesson 1: draft.txt"].map((name) => ({ name, relativePath: name, kind: "file", bytes: 42, modifiedAt: "2026-01-01T00:00:00.000Z", extension: name.slice(name.lastIndexOf(".")) }));
+			const entries = ["invented.xlsx", "notes.txt", "example.md", "invented-linked.md", "example.json", "sketch.excalidraw", "old.doc", "old.xls", "macro.xlsm", "diagram.drawio", "diagram.dio", "auth.png", "lesson 1: draft.txt"].map((name) => ({ name, relativePath: name, kind: "file", bytes: 42, modifiedAt: "2026-01-01T00:00:00.000Z", extension: name.slice(name.lastIndexOf(".")) }));
 			await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ agentId: id, conversationId, root: { displayLabel: "Invented workspace", basename: "invented" }, path: "", entries }) });
+		});
+		await page.route("**/api/persistent-agents/**/workspace-markdown?**", async (route) => {
+			const url = new URL(route.request().url());
+			const selected = url.searchParams.get("path");
+			const content = selected === "invented-linked.md" ? "# Invented linked Markdown" : "# Invented heading\n\n**Strong words**\n\n| Name | Value |\n| --- | --- |\n| Example | One |\n\n<script>window.inventedInjected = true</script>\n\n![Local image](img/pixel.png)\n\n[Relative link](invented-linked.md)";
+			await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ agentId: url.pathname.split("/")[3], conversationId: url.searchParams.get("conversationId"), path: url.searchParams.get("path"), content, encoding: "utf-8", bytes: Buffer.byteLength(content), revision: "sha256:" + "a".repeat(64), readOnly: false }) });
 		});
 		await page.route("**/api/persistent-agents/**/workspace-preview?**", async (route) => {
 			const url = new URL(route.request().url()), id = decodeURIComponent(url.pathname.split("/")[3]), conversationId = url.searchParams.get("conversationId");
 			const selected = url.searchParams.get("path");
 			if (selected === "sketch.excalidraw") unsupportedRequests++;
-			const texts: Record<string, string> = { "notes.txt": "Invented notes", "lesson 1: draft.txt": "Invented colon name", "example.json": '{"invented":true}', "example.md": "# Invented heading\n\n**Strong words**\n\n| Name | Value |\n| --- | --- |\n| Example | One |\n\n<script>window.inventedInjected = true</script>\n\n![External image](https://example.invalid/invented.png)\n\n[Relative link](invented.txt)" };
+			const texts: Record<string, string> = { "notes.txt": "Invented notes", "lesson 1: draft.txt": "Invented colon name", "example.json": '{"invented":true}', "invented.txt": "Invented linked file", "example.md": "# Invented heading\n\n**Strong words**\n\n| Name | Value |\n| --- | --- |\n| Example | One |\n\n<script>window.inventedInjected = true</script>\n\n![External image](https://example.invalid/invented.png)\n\n[Relative link](invented-linked.md)" };
 			const body = selected && selected in texts ? { schemaVersion: 1, agentId: id, conversationId, path: selected, kind: "text", notices: [], text: texts[selected] } : { schemaVersion: 1, agentId: id, conversationId, path: "invented.xlsx", kind: "spreadsheet", notices: parsed.notices, workbook: parsed.result!.workbook };
 			await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
 		});
@@ -151,16 +157,27 @@ try {
 		await page.getByRole("button", { name: "example.json", exact: true }).click();
 		await page.locator(".workspace-preview-text pre").getByText('{\n  "invented": true\n}', { exact: true }).waitFor({ timeout: 10000 });
 		await page.getByRole("button", { name: "example.md", exact: true }).click();
-		const preview = page.locator(".workspace-pane .workspace-preview-text");
+		const markdownPane = page.getByLabel("Markdown editor: example.md");
+		await markdownPane.waitFor({ timeout: 10000 });
+		const editImage = markdownPane.locator('.markdown-editor-tiptap img[alt="Local image"]');
+		await editImage.waitFor({ state: "visible" });
+		assert((await editImage.getAttribute("src"))?.includes("workspace-image"), "Edit serves local Markdown images through the checked image route");
+		await page.getByRole("button", { name: "Preview", exact: true }).click();
+		const preview = markdownPane.locator(".markdown-editor-rich-scroll");
 		await preview.getByRole("heading", { name: "Invented heading", level: 1 }).waitFor({ timeout: 10000 });
 		assert(await preview.locator("strong").getByText("Strong words", { exact: true }).count() === 1, "Markdown strong text is rendered");
 		assert(await preview.getByRole("table").getByRole("cell", { name: "Example", exact: true }).count() === 1, "Markdown table is rendered");
-		assert(await preview.locator("script, img").count() === 0 && await page.evaluate(() => (window as any).inventedInjected !== true), "untrusted HTML and remote image are not executed or fetched");
-		assert(await preview.getByRole("link", { name: "Relative link" }).count() === 0, "relative file links do not navigate");
+		assert(await preview.locator("script").count() === 0 && await page.evaluate(() => (window as any).inventedInjected !== true), "untrusted HTML is not executed");
+		const localImage = preview.locator("img[alt=\"Local image\"]");
+		await localImage.waitFor({ state: "visible" });
+		assert((await localImage.getAttribute("src"))?.includes("workspace-image"), "local Markdown images use the checked workspace image route");
+		await preview.getByRole("link", { name: "Relative link" }).click();
+		await page.getByRole("tab", { name: "invented-linked.md" }).waitFor({ timeout: 10000 });
+		await page.getByLabel("Markdown editor: invented-linked.md").getByRole("heading", { name: "Invented linked Markdown", level: 1 }).waitFor({ timeout: 10000 });
 		await page.getByRole("tab", { name: "notes.txt" }).click();
 		await page.locator(".workspace-preview-text pre").getByText("Invented notes", { exact: true }).waitFor({ timeout: 10000 });
 		await page.getByRole("tab", { name: "example.md" }).click();
-		await preview.getByRole("heading", { name: "Invented heading", level: 1 }).waitFor({ timeout: 10000 });
+		await markdownPane.waitFor({ timeout: 10000 });
 
 		await ctx.close();
 	} finally {
